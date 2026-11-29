@@ -427,7 +427,9 @@ export function startAppTelegramAutopostScheduler(logger: { info: (...a: any[]) 
     .catch((err) => logger.error({ err }, "imam apps publish failed"));
   setTimeout(run, 60_000).unref?.();
   setInterval(run, 3 * 60_000).unref?.();
-  setTimeout(() => { loginCheckOnce().catch((err) => logger.error({ err }, "imam apps login check failed")); }, 90_000).unref?.();
+  const loginCheck = () => loginCheckOnce().catch((err) => logger.error({ err }, "imam apps login check failed"));
+  setTimeout(loginCheck, 90_000).unref?.();
+  setInterval(loginCheck, 10 * 60_000).unref?.();
   logger.info("app → telegram autopost scheduler started");
 }
 

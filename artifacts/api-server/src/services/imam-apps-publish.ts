@@ -363,12 +363,16 @@ export async function imamAppsCheck() {
   return out;
 }
 
-// فحص دخول لمرة واحدة بعد إنشاء الحساب في اللوحات (بلا أي حفظ)، والنتيجة تصل المدير في تلقرام.
+// فحص الدخول (بلا أي حفظ) حتى تنجح اللوحات الأربع: يُعاد كل 10 دقائق، ويُرسل للمدير في تلقرام عند كل تغيّر فقط.
 export async function loginCheckOnce() {
   await ensureSchema();
-  const [s] = rowsOf(await db.execute(sql`SELECT login_check_sent_at FROM imam_app_settings WHERE id = 1`));
-  if (s?.login_check_sent_at) return;
+  await db.execute(sql`ALTER TABLE imam_app_settings ADD COLUMN IF NOT EXISTS login_check_summary text`);
+  const [s] = rowsOf(await db.execute(sql`SELECT login_check_summary FROM imam_app_settings WHERE id = 1`));
+  if (s?.login_check_summary === "all-ok") return;
   const r = await imamAppsCheck();
+  const okKeys = (Object.keys(APPS) as AppKey[]).filter((k) => (r as any)[k]?.ok);
+  const summary = okKeys.length === 4 ? "all-ok" : okKeys.join(",");
+  if (summary === s?.login_check_summary) return;
   const lines = (Object.keys(APPS) as AppKey[]).map((k) => {
     const v: any = (r as any)[k];
     return v?.ok
@@ -376,5 +380,5 @@ export async function loginCheckOnce() {
       : `❌ ${APPS[k].label}: ${v?.error ?? "خطأ"}`;
   });
   await notifyTelegramAdminsGeneric({ title: "فحص الدخول في تطبيقات الأئمة (بلا أي حفظ)", lines, alertKey: `imam_app_login_check:${Date.now()}` }).catch(() => {});
-  await db.execute(sql`UPDATE imam_app_settings SET login_check_sent_at = now() WHERE id = 1`);
+  await db.execute(sql`UPDATE imam_app_settings SET login_check_summary = ${summary}, login_check_sent_at = now() WHERE id = 1`);
 }
