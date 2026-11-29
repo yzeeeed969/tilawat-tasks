@@ -44,7 +44,7 @@ function ensureSchema() {
           audio_url text,
           hijri_key text,
           prayer text,
-          status text NOT NULL DEFAULT 'pending',  -- pending | working | published | skipped | failed
+          status text NOT NULL DEFAULT 'pending',  -- pending | working | published | skipped | failed | review
           reason text,
           remote_id text,
           attempts integer NOT NULL DEFAULT 0,
@@ -55,6 +55,10 @@ function ensureSchema() {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS imam_app_settings (id integer PRIMARY KEY DEFAULT 1, enabled boolean NOT NULL DEFAULT true, updated_at timestamp NOT NULL DEFAULT now())`);
       await db.execute(sql`INSERT INTO imam_app_settings (id) VALUES (1) ON CONFLICT DO NOTHING`);
       await db.execute(sql`ALTER TABLE imam_app_settings ADD COLUMN IF NOT EXISTS login_check_sent_at timestamp`);
+      await db.execute(sql`ALTER TABLE imam_app_publish ADD COLUMN IF NOT EXISTS posted_at timestamp`);
+      // بعد حادثة 29-11 (إشعار بلا صلاة): كل ما أُدرج قبل الإصلاح لا يُنشر آليًا (عشاء المعيقلي نُشرت يدويًا، السجل 3231).
+      await db.execute(sql`UPDATE imam_app_publish SET status = 'skipped', reason = 'أُوقف قبل إصلاح 29-11 — لا يُنشر آليًا', updated_at = now()
+        WHERE status IN ('pending', 'failed', 'working') AND created_at < '2026-11-29 19:00:00'`);
     })().catch((e) => { ready = null; throw e; });
   }
   return ready;
@@ -184,38 +188,19 @@ export function splitTitle(title: string): { ar: string; en: string | null } {
   return { ar: title.trim(), en: null };
 }
 
-// قائمة آخر ما نُشر في قسم (صلوات أو منوعات) — آخر صفحتين.
-async function recentListText(app: AppKey, base: "prayers" | "miscellanies"): Promise<string> {
+// ── لقطة من قائمة القسم: النص (لمنع التكرار بالعنوان) وأرقام السجلات (للتحقق بعد الحفظ) ───────────
+async function listSnapshot(app: AppKey, base: "prayers" | "miscellanies"): Promise<{ text: string; ids: number[] }> {
   const first = await page(app, `/admin/${base}`);
   const pages = [...first.html.matchAll(/[?&]page=(\d+)/g)].map((m) => Number(m[1]));
   const last = Math.max(1, ...pages);
-  const texts: string[] = [];
-  for (const p of [last, last - 1].filter((n) => n >= 1)) {
-    const r = p === 1 ? first : await page(app, `/admin/${base}?page=${p}`);
-    texts.push(decode(r.html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " "));
-  }
-  return texts.join(" ");
-}
-// رقم السجل وآخر ظهور للعنوان في القائمة.
-async function findRemoteId(app: AppKey, base: "prayers" | "miscellanies", nameAr: string): Promise<string | null> {
-  const first = await page(app, `/admin/${base}`);
-  const pages = [...first.html.matchAll(/[?&]page=(\d+)/g)].map((m) => Number(m[1]));
-  const last = Math.max(1, ...pages);
-  for (const p of [last, last - 1].filter((n) => n >= 1)) {
-    const r = p === 1 ? first : await page(app, `/admin/${base}?page=${p}`);
-    const rows = r.html.split(/<tr[\s>]/).slice(1);
-    for (const row of rows.reverse()) {
-      const text = decode(row.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ");
-      if (text.includes(nameAr.replace(/\s+/g, " ").trim())) {
-        const id = row.match(new RegExp(`/admin/${base}/(\\d+)/edit`))?.[1];
-        if (id) return id;
-      }
-    }
-  }
-  return null;
+  const htmls = [first.html];
+  for (const p of [last, last - 1].filter((n) => n > 1)) htmls.push((await page(app, `/admin/${base}?page=${p}`)).html);
+  const ids = new Set<number>();
+  for (const h of htmls) for (const m of h.matchAll(new RegExp(`/admin/${base}/(\\d+)/edit`, "g"))) ids.add(Number(m[1]));
+  return { text: htmls.map((h) => decode(h.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ")).join(" "), ids: [...ids].sort((a, b) => b - a) };
 }
 
-// هل في التطبيق صلاة بنفس التاريخ الهجري ونوع الصلاة (نشرها الفريق أو النظام)؟
+// هل في التطبيق صلاة بنفس العنوان، أو بنفس التاريخ الهجري ونوع الصلاة (نشرها الفريق أو النظام)؟
 function alreadyThere(listText: string, prayer: string | null, hijriKey: string | null, nameAr: string): boolean {
   if (listText.includes(nameAr.replace(/\s+/g, " ").trim())) return true;
   if (!prayer || !hijriKey) return false;
@@ -223,6 +208,47 @@ function alreadyThere(listText: string, prayer: string | null, hijriKey: string 
   const re = new RegExp(`${prayer}[^|]{0,25}?\\b0?${d}\\s*-\\s*0?${m}\\s*-\\s*${y}`);
   return re.test(listText);
 }
+
+// صفحة تعديل سجل: null إن لم يوجد (404 أو تحويل) — لا تُعيد الدخول هنا.
+async function editPage(app: AppKey, base: string, id: number): Promise<string | null> {
+  const s = sessions.get(app);
+  if (!s) return null;
+  const r = await get(app, `/admin/${base}/${id}/edit`, s.cookie);
+  return r.status === 200 && !/name="password"/.test(r.html) ? r.html : null;
+}
+const attrOf = (tag: string, a: string) => tag.match(new RegExp(`\\s${a}="([^"]*)"`))?.[1];
+function fieldValue(html: string, name: string): string {
+  const tag = [...html.matchAll(/<input\b[^>]*>/g)].map((m) => m[0]).find((t) => attrOf(t, "name") === name) ?? "";
+  return decode(attrOf(tag, "value") ?? "").trim();
+}
+
+// خانات النموذج كما يرسلها المتصفح تمامًا: كل خانة نصية/مخفية/رقمية بقيمتها (ولو فارغة)، وكل قائمة بالمختار،
+// ومربعات الاختيار المحددة فقط. (سبب حادثة 29-11: نقصُ خانة additional_videos[] يُسقط الحفظ بعد خروج الإشعار.)
+function browserFields(form: string): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const m of form.matchAll(/<input\b[^>]*>/g)) {
+    const tag = m[0];
+    const name = attrOf(tag, "name");
+    if (!name) continue;
+    const type = (attrOf(tag, "type") ?? "text").toLowerCase();
+    if (["submit", "button", "file", "image", "reset"].includes(type)) continue;
+    if (type === "checkbox" || type === "radio") { if (/\schecked\b/.test(tag)) out.push([name, attrOf(tag, "value") ?? "on"]); continue; }
+    out.push([name, decode(attrOf(tag, "value") ?? "")]);
+  }
+  for (const m of form.matchAll(/<select\b[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
+    out.push([m[1], decode(m[2].match(/<option[^>]*value="([^"]*)"[^>]*\sselected/)?.[1] ?? "")]);
+  }
+  for (const m of form.matchAll(/<textarea\b[^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) out.push([m[1], decode(m[2])]);
+  return out;
+}
+function setField(fields: Array<[string, string]>, name: string, value: string) {
+  const i = fields.findIndex(([k]) => k === name);
+  if (i >= 0) fields[i] = [name, value]; else fields.push([name, value]);
+}
+const dropField = (fields: Array<[string, string]>, name: string) => fields.filter(([k]) => k !== name);
+
+// خطأ بعد إرسال الحفظ: لا يُعاد أبدًا (قد يكون الإشعار خرج) — يُعلَّم «للمراجعة» ويُنبَّه المدير.
+class AfterPostError extends Error {}
 
 // ── النشر في تطبيق واحد ──────────────────────────────────────────────────────────────────────
 async function publishOne(row: any): Promise<{ status: "published" | "skipped"; reason?: string; remoteId?: string }> {
@@ -242,14 +268,21 @@ async function publishOne(row: any): Promise<{ status: "published" | "skipped"; 
   if (!/^https:\/\/\S+\.(?:mp3|m4a)$/i.test(audioUrl)) throw new Error("رابط الملف الصوتي غير صالح");
 
   const { ar, en } = splitTitle(String(row.title));
-  const list = await recentListText(app, base);
-  if (alreadyThere(list, row.prayer, row.hijri_key, ar)) return { status: "skipped", reason: "موجودة في التطبيق مسبقًا" };
+  // منع التكرار (1): بالعنوان أو بنفس الصلاة والتاريخ في القائمة.
+  const before = await listSnapshot(app, base);
+  if (alreadyThere(before.text, row.prayer, row.hijri_key, ar)) return { status: "skipped", reason: "موجودة في التطبيق مسبقًا" };
+  // منع التكرار (2): بنفس الرابط الصوتي في آخر 8 سجلات (حتى لو اختلف العنوان).
+  for (const id of before.ids.slice(0, 8)) {
+    const h = await editPage(app, base, id);
+    if (h && fieldValue(h, "sound_url") === audioUrl) return { status: "skipped", reason: `موجودة في التطبيق مسبقًا (السجل ${id} بنفس الرابط)`, remoteId: String(id) };
+  }
+  const maxBefore = before.ids[0] ?? 0;
 
   const form = await page(app, `/admin/${base}/create`);
   const f = formOf(form.html, `/admin/${base}`);
   if (!f) throw new Error(`تعذّر قراءة نموذج الإضافة في ${APPS[app].label}`);
-  const token = tokenOf(form.html);
-  const fields: Array<[string, string]> = [["_token", token], ["_method", "POST"]];
+  let fields = browserFields(f);
+  if (!fields.some(([k]) => k === "_token")) fields.unshift(["_token", tokenOf(form.html)]);
 
   if (base === "prayers") {
     const [, hm, hy] = String(row.hijri_key ?? "").split("-");
@@ -258,57 +291,78 @@ async function publishOne(row: any): Promise<{ status: "published" | "skipped"; 
     const positionsJson = form.html.match(/var positions\s*=\s*(\{[\s\S]*?\});/)?.[1];
     const position = positionsJson ? JSON.parse(positionsJson)?.[cat.value]?.[String(Number(hm))] : null;
     if (!position) throw new Error(`تعذّر تحديد الترتيب في ${APPS[app].label}`);
-    fields.push(["category", cat.value], ["month", String(Number(hm))], ["position", String(position)]);
+    setField(fields, "category", cat.value); setField(fields, "month", String(Number(hm))); setField(fields, "position", String(position));
   } else {
     const cat = selectOptions(f, "category").find((o) => o.value && /خطب/.test(o.text));
     if (!cat) return { status: "skipped", reason: `لا يوجد قسم للخطب في ${APPS[app].label}` };
-    const position = f.match(/name="position"[^>]*value="(\d+)"/)?.[1] ?? f.match(/value="(\d+)"[^>]*name="position"/)?.[1] ?? "";
-    fields.push(["category", cat.value], ["position", position]);
+    setField(fields, "category", cat.value);
   }
   // الاسم: خانتان (عربي/إنجليزي) إن وُجدتا، وإلا خانة واحدة بالعنوان كاملًا.
   const twoNames = hasField(f, "name_ar");
-  if (twoNames) {
-    fields.push(["name_ar", ar], ["name_en", en ?? ""]);
-  } else {
-    fields.push(["name", String(row.title)]);
+  if (twoNames) { setField(fields, "name_ar", ar); setField(fields, "name_en", en ?? ""); }
+  else setField(fields, "name", String(row.title));
+  setField(fields, "sound_url", audioUrl);
+  if (hasField(f, "youtube_id")) setField(fields, "youtube_id", "");
+  fields = dropField(fields, "is_featured"); // بلا «مميزة»
+  setField(fields, "status", "1");
+  setField(fields, "send_push_notification", "1"); // بإشعار (قرار المدير 2026-11-29)
+  // يجب أن تكون كل خانات النموذج حاضرة (ما عدا مربعات الاختيار غير المحددة).
+  for (const m of f.matchAll(/<(?:input|select|textarea)\b[^>]*\sname="([^"]+)"[^>]*>/g)) {
+    const tag = m[0];
+    const type = (attrOf(tag, "type") ?? "").toLowerCase();
+    if (type === "checkbox" || type === "file" || type === "submit") continue;
+    if (!fields.some(([k]) => k === m[1])) throw new Error(`خانة «${m[1]}» ناقصة في طلب الحفظ — لم يُرسل شيء`);
   }
-  fields.push(["sound_url", audioUrl]);
-  if (hasField(f, "youtube_id")) fields.push(["youtube_id", ""]);
-  fields.push(["status", "1"], ["send_push_notification", "1"]); // بإشعار (قرار المدير 2026-11-29)
 
-  await post(app, `/admin/${base}`, form.cookie, fields);
-
-  // التحقق الفعلي: نجد السجل ونفتح صفحة تعديله.
-  const remoteId = await findRemoteId(app, base, twoNames ? ar : String(row.title));
-  if (!remoteId) throw new Error("حُفظ الطلب لكن لم أجد الصلاة في قائمة التطبيق للتحقق");
-  const edit = await page(app, `/admin/${base}/${remoteId}/edit`);
-  const ef = edit.html;
-  const val = (name: string) => decode(ef.match(new RegExp(`name="${name}"[^>]*value="([^"]*)"`))?.[1] ?? ef.match(new RegExp(`value="([^"]*)"[^>]*name="${name}"`))?.[1] ?? "");
-  const statusChecked = new RegExp(`name="status"[^>]*checked|checked[^>]*name="status"`).test(ef);
-  const nameOk = twoNames ? val("name_ar").trim() === ar && (!en || val("name_en").trim() === en) : val("name").trim() === String(row.title).trim();
-  const urlOk = val("sound_url").trim() === audioUrl;
-  if (!nameOk || !urlOk || !statusChecked) {
-    throw new Error(`التحقق بعد الحفظ فشل (السجل ${remoteId}): ${[!nameOk && "الاسم", !urlOk && "الرابط", !statusChecked && "الحالة"].filter(Boolean).join("، ")}`);
+  // من هنا: لا إعادة أبدًا. يُسجَّل وقت الإرسال قبل الإرسال نفسه.
+  await db.execute(sql`UPDATE imam_app_publish SET posted_at = now() WHERE id = ${row.id}`);
+  let location = "";
+  try {
+    location = await post(app, `/admin/${base}`, form.cookie, fields);
+  } catch (e) {
+    throw new AfterPostError(`أُرسل طلب الحفظ ولم يكتمل الرد: ${(e as Error).message}`);
   }
-  return { status: "published", remoteId };
+  if (/\/create|\/login/.test(location)) throw new AfterPostError(`رفضت اللوحة الحفظ (حُوّل الطلب إلى ${location.replace(/^https?:\/\/[^/]+/, "")}) — غالبًا بلا إشعار`);
+
+  // التحقق الفعلي: نبحث في السجلات الجديدة (بعد آخر رقم قبل الحفظ) عن نفس الرابط الصوتي، ثم نتحقق من الخانات.
+  let remoteId: number | null = null;
+  let ef = "";
+  for (let id = maxBefore + 1; id <= maxBefore + 12 && !remoteId; id++) {
+    const h = await editPage(app, base, id);
+    if (h && fieldValue(h, "sound_url") === audioUrl) { remoteId = id; ef = h; }
+  }
+  if (!remoteId) {
+    const after = await listSnapshot(app, base).catch(() => null);
+    for (const id of (after?.ids ?? []).filter((i) => i > maxBefore)) {
+      const h = await editPage(app, base, id);
+      if (h && fieldValue(h, "sound_url") === audioUrl) { remoteId = id; ef = h; break; }
+    }
+  }
+  if (!remoteId) throw new AfterPostError("قالت اللوحة «تم الحفظ» لكن الصلاة غير موجودة بعد الحفظ (قد يكون خرج إشعار بلا صلاة)");
+  const statusChecked = /name="status"[^>]*checked|checked[^>]*name="status"/.test(ef);
+  const nameOk = twoNames ? fieldValue(ef, "name_ar") === ar && (!en || fieldValue(ef, "name_en") === en) : fieldValue(ef, "name") === String(row.title).trim();
+  if (!nameOk || !statusChecked) {
+    throw new AfterPostError(`حُفظت الصلاة (السجل ${remoteId}) لكن التحقق فشل في: ${[!nameOk && "الاسم", !statusChecked && "الحالة"].filter(Boolean).join("، ")}`);
+  }
+  return { status: "published", remoteId: String(remoteId) };
 }
 
 // ── المعالجة الدورية ─────────────────────────────────────────────────────────────────────────
 let running = false;
 export async function runImamAppsPublish(): Promise<{ published: number }> {
   if (running) return { published: 0 };
-  // إيقاف طارئ 2026-11-29 19:50: تكرار نشر عشاء المعيقلي — لا نشر حتى يُصلح التحقق ويعتمد المدير.
-  if (process.env.IMAM_APPS_FORCE_ON !== "1") return { published: 0 };
   running = true;
   try {
     await ensureSchema();
     const [s] = rowsOf(await db.execute(sql`SELECT enabled FROM imam_app_settings WHERE id = 1`));
     if (s && s.enabled === false) return { published: 0 };
     if (!credentials().email || !credentials().password) return { published: 0 };
+    // لا يُلتقط أبدًا صف أُرسل حفظه (posted_at)، ولا صف «working» إلا إن لم يُرسل بعد.
     const due = rowsOf(await db.execute(sql`
       UPDATE imam_app_publish SET status = 'working', attempts = attempts + 1, updated_at = now()
       WHERE id IN (SELECT id FROM imam_app_publish
-        WHERE (status = 'pending' OR (status = 'failed' AND attempts < ${MAX_ATTEMPTS}) OR (status = 'working' AND updated_at < now() - interval '15 minutes'))
+        WHERE posted_at IS NULL
+          AND (status = 'pending' OR (status = 'failed' AND attempts < ${MAX_ATTEMPTS}) OR (status = 'working' AND updated_at < now() - interval '15 minutes'))
           AND created_at > now() - interval '30 hours'
         ORDER BY id LIMIT 8 FOR UPDATE SKIP LOCKED)
       RETURNING *`));
@@ -320,16 +374,26 @@ export async function runImamAppsPublish(): Promise<{ published: number }> {
         if (r.status === "published") published++;
       } catch (e) {
         const reason = (e as Error).message.slice(0, 400);
+        if (e instanceof AfterPostError) {
+          await db.execute(sql`UPDATE imam_app_publish SET status = 'review', reason = ${reason}, updated_at = now() WHERE id = ${row.id}`);
+          await notifyTelegramAdminsGeneric({
+            title: `⚠️ راجع ${APPS[row.app as AppKey]?.label ?? row.app} بنفسك`,
+            lines: [`العنوان: ${row.title}`, `ما حدث: ${reason}`, "", "لن يعيد النظام المحاولة لهذه الصلاة إطلاقًا (منعًا لتكرار الإشعار). انظر في اللوحة وانشرها يدويًا إن لم تكن موجودة."],
+            alertKey: `imam_app_review:${row.id}`,
+          }).catch(() => {});
+          continue;
+        }
         // الحساب لم يُنشأ بعد في هذه اللوحة: تبقى الصلاة منتظرة (لا تُحتسب محاولة ولا تنبيه)، وتسقط وحدها إن لم تعد «صلاة اليوم».
         if (/رفضت لوحة .* الدخول/.test(reason)) {
           await db.execute(sql`UPDATE imam_app_publish SET status = 'pending', attempts = GREATEST(attempts - 1, 0), reason = ${reason}, updated_at = now() WHERE id = ${row.id}`);
           continue;
         }
+        // خطأ قبل إرسال الحفظ (لم يُرسل شيء): إعادة المحاولة آمنة.
         await db.execute(sql`UPDATE imam_app_publish SET status = 'failed', reason = ${reason}, updated_at = now() WHERE id = ${row.id}`);
         if (Number(row.attempts) >= MAX_ATTEMPTS) {
           await notifyTelegramAdminsGeneric({
             title: `لم تُنشر في ${APPS[row.app as AppKey]?.label ?? row.app}`,
-            lines: [`العنوان: ${row.title}`, `السبب: ${reason}`, "", "لم يُنشر شيء مكرر. انشرها يدويًا إن لزم."],
+            lines: [`العنوان: ${row.title}`, `السبب: ${reason}`, "", "لم يُرسل أي حفظ إلى اللوحة (لا إشعار). انشرها يدويًا إن لزم."],
             alertKey: `imam_app:${row.id}`,
           }).catch(() => {});
         }
