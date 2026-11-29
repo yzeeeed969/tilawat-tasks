@@ -21,6 +21,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { sendTelegramAudioUpload } from "./telegram";
+import { enqueueKhutbahForImamApp } from "./imam-apps-publish";
 import { compressAudioForTelegram } from "./audio-compress";
 import { processTelegramPost, storeChannelUpdate } from "./telegram-channel-monitor";
 import { notifyTelegramAdminsGeneric } from "./telegram-notification-engine";
@@ -171,6 +172,8 @@ async function handle(e: Entry, channel: { chatId: string }) {
   if (await postedInChannel(e.id)) return finish(e, "skipped", "نُشرت في القناة يدويًا");
   const fail = async (reason: string, final = true) => { await finish(e, "failed", reason); if (final) await alertAdmin(e, reason); };
   if (!e.reciter) return fail("تعذّر تحديد اسم الخطيب من قائمة الخطب");
+  // الإصدار 91: خطبة اليوم ← تطبيق الخطيب نفسه (إن كان له تطبيق).
+  await enqueueKhutbahForImamApp({ sourceId: e.id, title: e.title, reciter: e.reciter, dateKey: e.dateKey }).catch(() => {});
 
   // ترتيب اليوم (الإصدار 73): الخطبتان بعد نشر الفجر للمسجدين.
   const h = hijriOfGregorian(e.dateKey);

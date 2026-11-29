@@ -537,6 +537,12 @@ export function helpSectionForRoute(path: string, isAdmin: boolean): HelpSection
 // «ما الجديد؟» — أحدث أولًا. adminOnly: لا يظهر للأعضاء.
 export const WHATS_NEW: Array<{ version: number; date: string; items: Array<{ text: string; adminOnly?: boolean }> }> = [
   {
+    version: 91, date: "2026-11-29",
+    items: [
+      { text: "صلوات اليوم في تطبيقات الأئمة: كل فرض أو صلاة جمعة أو خطبة جمعة جديدة تُنشر اليوم في تطبيق تلاوات الحرمين للجهني أو بليلة أو المعيقلي أو الدوسري، تُنشر تلقائيًا في تطبيق الإمام نفسه بنفس العنوان والرابط وبإشعار، مع منع التكرار والتحقق من صفحة التعديل بعد الحفظ.", adminOnly: true },
+    ],
+  },
+  {
     version: 90, date: "2026-11-25",
     items: [
       { text: "مراقبة فيسبوك: كل 15 دقيقة يُسجَّل كل ما نُشر في صفحات فيسبوك المربوطة في «سجل النشر — فيسبوك» (يدوي / البوت / من إنستقرام)، ويُوثَّق تلقائيًا إن طابق مهمة فيسبوك لنفس القارئ ونفس اليوم.", adminOnly: true },

@@ -11,6 +11,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { sendTelegramAudioUpload } from "./telegram";
+import { enqueuePrayerForImamApp, runImamAppsPublish } from "./imam-apps-publish";
 import { compressAudioForTelegram } from "./audio-compress";
 import { ensureTelegramMonitorSchema } from "./telegram-monitor-schema";
 import { processTelegramPost, storeChannelUpdate } from "./telegram-channel-monitor";
@@ -319,6 +320,8 @@ async function handlePost(id: number, html: string, channel: { id: number; chatI
     return;
   }
   await db.execute(sql`UPDATE app_tg_autopost SET mosque = ${mosque}, prayer = ${ph.prayer}, hijri_key = ${ph.hijriKey} WHERE post_id = ${id}`);
+  // الإصدار 91: صلاة اليوم ← تطبيق الإمام نفسه (إن كان له تطبيق). مستقل عن ترتيب القناة.
+  await enqueuePrayerForImamApp({ sourceId: id, title: parsed.title, reciter: post.reciter, audioUrl: parsed.mp3, hijriKey: ph.hijriKey, prayer: ph.prayer }).catch(() => {});
   // ترتيب اليوم (الإصدار 73): الفجر ← (الجمعة: الخطبة ← الصلاة) ← المغرب ← العشاء، والمرحلة السابقة للمسجدين معًا.
   if (ph.prayer && ph.day && ph.month) {
     const g = parsed.title.match(/(\d{1,2})-(\d{1,2})-(20\d\d)\s*$/);
@@ -419,7 +422,9 @@ export function startAppTelegramAutopostScheduler(logger: { info: (...a: any[]) 
   const run = () => runAppTelegramAutopost()
     .catch((err) => logger.error({ err }, "app telegram autopost failed"))
     .then(() => runKhutbahAutopost())
-    .catch((err) => logger.error({ err }, "khutbah telegram autopost failed"));
+    .catch((err) => logger.error({ err }, "khutbah telegram autopost failed"))
+    .then(() => runImamAppsPublish())
+    .catch((err) => logger.error({ err }, "imam apps publish failed"));
   setTimeout(run, 60_000).unref?.();
   setInterval(run, 3 * 60_000).unref?.();
   logger.info("app → telegram autopost scheduler started");
