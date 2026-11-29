@@ -297,6 +297,8 @@ async function publishOne(row: any): Promise<{ status: "published" | "skipped"; 
 let running = false;
 export async function runImamAppsPublish(): Promise<{ published: number }> {
   if (running) return { published: 0 };
+  // إيقاف طارئ 2026-11-29 19:50: تكرار نشر عشاء المعيقلي — لا نشر حتى يُصلح التحقق ويعتمد المدير.
+  if (process.env.IMAM_APPS_FORCE_ON !== "1") return { published: 0 };
   running = true;
   try {
     await ensureSchema();
