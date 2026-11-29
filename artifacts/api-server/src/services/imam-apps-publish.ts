@@ -6,7 +6,8 @@
 //    يوضع الجزء الإنجليزي (بعد آخر « | ») فيها والعربي في خانة العربي.
 //  • لا تكرار: سجل خاص + بحث في آخر ما نُشر في تطبيق الإمام (بنفس التاريخ الهجري ونوع الصلاة) قبل الحفظ.
 //  • بعد الحفظ: فتح صفحة التعديل والتحقق من الاسم والرابط والحالة — لا اعتماد على رسالة «تم الحفظ».
-//  • حساب النظام المشترك: IMAM_APPS_EMAIL / IMAM_APPS_PASSWORD (يضعها المدير في Railway بنفسه).
+//  • حساب النظام المشترك: IMAM_APPS_EMAIL / IMAM_APPS_PASSWORD إن وُضعت، وإلا نفس حساب «نظام النشر الآلي»
+//    في تطبيق الحرمين (APP_ADMIN_EMAIL / APP_ADMIN_PASSWORD) — قرار المدير 2026-11-29: نفس البيانات في اللوحات الخمس.
 
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
@@ -120,10 +121,14 @@ async function get(app: AppKey, path: string, cookie: string) {
   const res = await fetch(`${siteOf(app)}${path}`, { headers: { "User-Agent": UA, Cookie: cookie }, redirect: "manual" });
   return { status: res.status, location: res.headers.get("location") ?? "", html: res.status === 200 ? await res.text() : "", cookie: mergeCookies(cookie, res) };
 }
+function credentials() {
+  const email = (process.env.IMAM_APPS_EMAIL ?? "").trim() || (process.env.APP_ADMIN_EMAIL ?? "").trim();
+  const password = process.env.IMAM_APPS_PASSWORD || process.env.APP_ADMIN_PASSWORD || "";
+  return { email, password };
+}
 async function login(app: AppKey): Promise<string> {
-  const email = (process.env.IMAM_APPS_EMAIL ?? "").trim();
-  const password = process.env.IMAM_APPS_PASSWORD ?? "";
-  if (!email || !password) throw new Error("حساب النظام لتطبيقات الأئمة غير مضبوط على الخادم (IMAM_APPS_EMAIL / IMAM_APPS_PASSWORD)");
+  const { email, password } = credentials();
+  if (!email || !password) throw new Error("حساب النظام غير مضبوط على الخادم");
   const page = await get(app, "/admin/login", "");
   const token = tokenOf(page.html);
   if (!token) throw new Error(`تعذّر فتح صفحة الدخول في ${APPS[app].label}`);
@@ -296,7 +301,7 @@ export async function runImamAppsPublish(): Promise<{ published: number }> {
     await ensureSchema();
     const [s] = rowsOf(await db.execute(sql`SELECT enabled FROM imam_app_settings WHERE id = 1`));
     if (s && s.enabled === false) return { published: 0 };
-    if (!(process.env.IMAM_APPS_EMAIL ?? "").trim() || !process.env.IMAM_APPS_PASSWORD) return { published: 0 };
+    if (!credentials().email || !credentials().password) return { published: 0 };
     const due = rowsOf(await db.execute(sql`
       UPDATE imam_app_publish SET status = 'working', attempts = attempts + 1, updated_at = now()
       WHERE id IN (SELECT id FROM imam_app_publish
@@ -312,6 +317,11 @@ export async function runImamAppsPublish(): Promise<{ published: number }> {
         if (r.status === "published") published++;
       } catch (e) {
         const reason = (e as Error).message.slice(0, 400);
+        // الحساب لم يُنشأ بعد في هذه اللوحة: تبقى الصلاة منتظرة (لا تُحتسب محاولة ولا تنبيه)، وتسقط وحدها إن لم تعد «صلاة اليوم».
+        if (/رفضت لوحة .* الدخول/.test(reason)) {
+          await db.execute(sql`UPDATE imam_app_publish SET status = 'pending', attempts = GREATEST(attempts - 1, 0), reason = ${reason}, updated_at = now() WHERE id = ${row.id}`);
+          continue;
+        }
         await db.execute(sql`UPDATE imam_app_publish SET status = 'failed', reason = ${reason}, updated_at = now() WHERE id = ${row.id}`);
         if (Number(row.attempts) >= MAX_ATTEMPTS) {
           await notifyTelegramAdminsGeneric({
@@ -332,7 +342,7 @@ export async function imamAppsOverview() {
   await ensureSchema();
   const [s] = rowsOf(await db.execute(sql`SELECT enabled FROM imam_app_settings WHERE id = 1`));
   const items = rowsOf(await db.execute(sql`SELECT id, kind, source_id, app, title, status, reason, remote_id, attempts, created_at, updated_at FROM imam_app_publish ORDER BY id DESC LIMIT 40`));
-  return { enabled: s?.enabled !== false, configured: Boolean((process.env.IMAM_APPS_EMAIL ?? "").trim() && process.env.IMAM_APPS_PASSWORD), items };
+  return { enabled: s?.enabled !== false, configured: Boolean(credentials().email && credentials().password), items };
 }
 export async function setImamAppsEnabled(enabled: boolean) {
   await ensureSchema();
