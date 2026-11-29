@@ -54,6 +54,7 @@ function ensureSchema() {
         )`);
       await db.execute(sql`CREATE TABLE IF NOT EXISTS imam_app_settings (id integer PRIMARY KEY DEFAULT 1, enabled boolean NOT NULL DEFAULT true, updated_at timestamp NOT NULL DEFAULT now())`);
       await db.execute(sql`INSERT INTO imam_app_settings (id) VALUES (1) ON CONFLICT DO NOTHING`);
+      await db.execute(sql`ALTER TABLE imam_app_settings ADD COLUMN IF NOT EXISTS login_check_sent_at timestamp`);
     })().catch((e) => { ready = null; throw e; });
   }
   return ready;
@@ -360,4 +361,20 @@ export async function imamAppsCheck() {
     } catch (e) { out[app] = { ok: false, error: (e as Error).message }; }
   }
   return out;
+}
+
+// فحص دخول لمرة واحدة بعد إنشاء الحساب في اللوحات (بلا أي حفظ)، والنتيجة تصل المدير في تلقرام.
+export async function loginCheckOnce() {
+  await ensureSchema();
+  const [s] = rowsOf(await db.execute(sql`SELECT login_check_sent_at FROM imam_app_settings WHERE id = 1`));
+  if (s?.login_check_sent_at) return;
+  const r = await imamAppsCheck();
+  const lines = (Object.keys(APPS) as AppKey[]).map((k) => {
+    const v: any = (r as any)[k];
+    return v?.ok
+      ? `✅ ${APPS[k].label}: الدخول ناجح، وقسم عام 1448 ${v.years.some((y: string) => /1448/.test(y)) ? "موجود" : "غير موجود ⚠️"}، وخانة الإنجليزي ${v.twoNames ? "موجودة" : "غير موجودة (يُكتب العنوان كاملًا)"}`
+      : `❌ ${APPS[k].label}: ${v?.error ?? "خطأ"}`;
+  });
+  await notifyTelegramAdminsGeneric({ title: "فحص الدخول في تطبيقات الأئمة (بلا أي حفظ)", lines, alertKey: `imam_app_login_check:${Date.now()}` }).catch(() => {});
+  await db.execute(sql`UPDATE imam_app_settings SET login_check_sent_at = now() WHERE id = 1`);
 }

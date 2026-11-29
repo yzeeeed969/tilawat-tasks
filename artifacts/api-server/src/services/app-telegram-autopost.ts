@@ -11,7 +11,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { sendTelegramAudioUpload } from "./telegram";
-import { enqueuePrayerForImamApp, runImamAppsPublish } from "./imam-apps-publish";
+import { enqueuePrayerForImamApp, loginCheckOnce, runImamAppsPublish } from "./imam-apps-publish";
 import { compressAudioForTelegram } from "./audio-compress";
 import { ensureTelegramMonitorSchema } from "./telegram-monitor-schema";
 import { processTelegramPost, storeChannelUpdate } from "./telegram-channel-monitor";
@@ -427,6 +427,7 @@ export function startAppTelegramAutopostScheduler(logger: { info: (...a: any[]) 
     .catch((err) => logger.error({ err }, "imam apps publish failed"));
   setTimeout(run, 60_000).unref?.();
   setInterval(run, 3 * 60_000).unref?.();
+  setTimeout(() => { loginCheckOnce().catch((err) => logger.error({ err }, "imam apps login check failed")); }, 90_000).unref?.();
   logger.info("app → telegram autopost scheduler started");
 }
 
