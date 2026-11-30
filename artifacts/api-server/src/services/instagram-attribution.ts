@@ -65,7 +65,7 @@ async function recipientsForMembers(memberIds: number[]): Promise<Recipient[]> {
   if (memberIds.length === 0) return [];
   return rowsOf(await db.execute(sql`
     SELECT r.chat_id, u.id AS user_id, u.member_id, u.role
-    FROM users u JOIN telegram_recipients r ON r.user_id = u.id
+    FROM app_users u JOIN telegram_recipients r ON r.user_id = u.id
     WHERE u.is_approved = true AND r.is_enabled = true AND u.member_id = ANY(${intArray(memberIds)})`))
     .map((r) => ({ chatId: String(r.chat_id), userId: Number(r.user_id), memberId: r.member_id == null ? null : Number(r.member_id), role: String(r.role) }));
 }
@@ -73,7 +73,7 @@ async function recipientsForMembers(memberIds: number[]): Promise<Recipient[]> {
 async function adminRecipients(): Promise<Recipient[]> {
   return rowsOf(await db.execute(sql`
     SELECT r.chat_id, u.id AS user_id, u.member_id, u.role
-    FROM users u JOIN telegram_recipients r ON r.user_id = u.id
+    FROM app_users u JOIN telegram_recipients r ON r.user_id = u.id
     WHERE u.role = 'admin' AND u.is_approved = true AND r.is_enabled = true`))
     .map((r) => ({ chatId: String(r.chat_id), userId: Number(r.user_id), memberId: r.member_id == null ? null : Number(r.member_id), role: String(r.role) }));
 }
@@ -163,7 +163,7 @@ export async function handleInstagramAttributionCallback(callback: any): Promise
   const mediaId = Number(match[1]);
 
   const [user] = rowsOf(await db.execute(sql`
-    SELECT u.id, u.member_id, u.role FROM telegram_recipients r JOIN users u ON u.id = r.user_id
+    SELECT u.id, u.member_id, u.role FROM telegram_recipients r JOIN app_users u ON u.id = r.user_id
     WHERE r.chat_id = ${chatId} AND r.is_enabled = true AND u.is_approved = true LIMIT 1`));
   if (!user) { await answer("حسابك غير مربوط بالموقع"); return true; }
 

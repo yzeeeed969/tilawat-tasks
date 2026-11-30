@@ -19,8 +19,9 @@ export type MatchInput = {
 // مطابقة مقطع يوتيوب بمهمة معلّقة — غلاف رفيع فوق المطابِق العام (recitation-matcher) بسلوك يوتيوب
 // القائم كما هو: الهدف «بقارئ»، نافذة يوم المهمة أو اليوم التالي، وتصفية نوع التصوير
 // (*TV* ⇐ تلفزيون فقط، وغير ذلك ⇐ الشؤون أو بلا نوع)، و«مراجعة» حين لا يطابق التاريخ.
+// منذ الإصدار 92 (بلا علامة): filmingMarker غائب ⇐ لا تصفية بنوع التصوير (التعارض يُحسم بسؤال في تلقرام).
 export async function matchVideoToTask(input: MatchInput): Promise<MatchResult> {
-  const marker = input.filmingMarker ?? "affairs";
+  const marker = input.filmingMarker;
   return matchRecitationToTask({
     platformId: input.platformId,
     target: { kind: "reciter", reciterId: input.reciterId },
@@ -35,6 +36,8 @@ export async function matchVideoToTask(input: MatchInput): Promise<MatchResult> 
     noDateMatchAs: "review",
     noTaskReason: marker === "tv"
       ? "لا توجد مهمة يوتيوب «تصوير التلفزيون» معلّقة لهذا القارئ بهذه الصلاة (العلامة *TV*)."
-      : "لا توجد مهمة يوتيوب «تصوير الشؤون» (أو بلا نوع) معلّقة لهذا القارئ بهذه الصلاة (العلامة *توثيق*).",
+      : marker === "affairs"
+        ? "لا توجد مهمة يوتيوب «تصوير الشؤون» (أو بلا نوع) معلّقة لهذا القارئ بهذه الصلاة (العلامة *توثيق*)."
+        : "لا توجد مهمة يوتيوب معلّقة لهذا القارئ بهذه الصلاة.",
   });
 }

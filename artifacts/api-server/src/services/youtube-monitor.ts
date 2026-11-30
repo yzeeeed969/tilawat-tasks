@@ -23,14 +23,17 @@ import { getYoutubeSettings } from "./youtube-settings";
 import { ensureYoutubeMonitorSchema } from "./youtube-monitor-schema";
 import { notifyTaskCompleted, notifyDependentTasksReady } from "../routes/tasks";
 import { notifyTelegramTaskCompleted } from "./telegram-notification-engine";
+import { markerlessSince, processYoutubeAttributionTimeouts, startYoutubeAttribution } from "./youtube-attribution";
 
 // مقاطع لا تُعاد معالجتها إطلاقًا بعد أن تصل لإحدى هذه الحالات (تنتهي هنا، لا تتكرر تلقائيًا).
 // الاستثناء الوحيد: "no_marker" — يبقى مفتوحًا لإعادة الفحص طالما بقي المقطع ضمن آخر المقاطع التي
 // يقرأها كل فحص (لا حاجة لعدّاد أيام صريح: القناة النشطة تُخرج المقطع من هذه القائمة تلقائيًا خلال
 // أيام قليلة مع نشر مقاطع جديدة، وهذا يكفي عمليًا لتحقيق "إعادة فحص لبضعة أيام").
+// الحالات التي يُسأل بعدها الأعضاء في تلقرام (الإصدار 92).
+const ASK_STATUSES = new Set(["documented", "needs_review", "no_task", "awaiting_choice"]);
 const TERMINAL_STATUSES = new Set([
   "historical", "ignored", "ignored_manual", "documented", "needs_review",
-  "no_task", "reverted", "trial_would_document", "trial_would_review", "trial_no_task",
+  "no_task", "reverted", "trial_would_document", "trial_would_review", "trial_no_task", "awaiting_choice",
 ]);
 
 // أقل مدة (ثوانٍ) لاعتبار المقطع تلاوة كاملة لا مقطعًا قصيرًا (Short) يُتجاهل.
@@ -85,10 +88,12 @@ async function ensureChannelResolved(channel: YoutubeChannel): Promise<YoutubeCh
 type Decision = {
   status:
     | "ignored" | "no_marker" | "needs_review" | "no_task"
-    | "documented" | "trial_would_document" | "trial_would_review" | "trial_no_task";
+    | "documented" | "trial_would_document" | "trial_would_review" | "trial_no_task" | "awaiting_choice";
   reason: string;
   matchedTaskId: number | null;
   createdProofId: number | null;
+  // حالة «شؤون أم تلفزيون؟» (بلا علامة): المهمتان المرشحتان، يُسأل عنهما في تلقرام.
+  choiceTaskIds?: number[];
 };
 
 // يوثّق مهمة فعليًا: شاهد + إكمال + نفس إشعارات الإكمال اليدوي بالضبط (دوال مُعاد استخدامها من
@@ -126,7 +131,8 @@ async function decideAfterMarkerConfirmed(
       extractedPrayer: null, extractedHijriDay: null, extractedHijriMonth: null,
     };
   }
-  const filmingMarker: FilmingMarker = kinds.has("tv") ? "tv" : "affairs";
+  // منذ الإصدار 92 لا علامة مطلوبة: بلا علامة ⇐ لا تصفية بنوع التصوير (العلامة القديمة إن وُجدت تبقى تحترم).
+  const filmingMarker: FilmingMarker | undefined = kinds.has("tv") ? "tv" : kinds.has("affairs") ? "affairs" : undefined;
 
   const parsed = parseYoutubeTitle(video.title, channel.reciterNameConstant);
   if (!parsed.ok) {
@@ -154,6 +160,19 @@ async function decideAfterMarkerConfirmed(
     const status = trialMode ? "trial_no_task" : "no_task";
     return { decision: { status, reason: match.reason, matchedTaskId: null, createdProofId: null }, ...extracted };
   }
+  if (match.kind === "review" && !filmingMarker && match.candidateTaskIds.length === 2) {
+    // مهمتان لنفس الصلاة: إن كانت إحداهما «تلفزيون» والأخرى «شؤون/بلا نوع» ⇐ يُسأل العضو في تلقرام.
+    const types = await db.select({ id: tasksTable.id, filmingType: tasksTable.filmingType }).from(tasksTable).where(inArray(tasksTable.id, match.candidateTaskIds));
+    const tv = types.filter((t) => t.filmingType === "tv").length;
+    if (tv === 1 && types.length === 2) {
+      return {
+        decision: trialMode
+          ? { status: "trial_would_review", reason: "مهمتان (شؤون وتلفزيون) — سيُسأل العضو عن النوع في تلقرام", matchedTaskId: null, createdProofId: null }
+          : { status: "awaiting_choice", reason: "مهمتان (شؤون وتلفزيون) لنفس الصلاة — بانتظار اختيار النوع في تلقرام", matchedTaskId: null, createdProofId: null, choiceTaskIds: match.candidateTaskIds },
+        ...extracted,
+      };
+    }
+  }
   if (match.kind === "review") {
     const status = trialMode ? "trial_would_review" : "needs_review";
     return { decision: { status, reason: match.reason, matchedTaskId: match.candidateTaskIds[0] ?? null, createdProofId: null }, ...extracted };
@@ -176,6 +195,7 @@ async function decideForVideo(
   video: YoutubeVideoDetails,
   url: string,
   trialMode: boolean,
+  markerless: boolean,
 ): Promise<DecisionOutcome> {
   const notExtracted = { extractedPrayer: null, extractedHijriDay: null, extractedHijriMonth: null } as const;
 
@@ -186,7 +206,9 @@ async function decideForVideo(
     return { decision: { status: "ignored", reason: "بث مباشر جارٍ أو مجدول لم ينتهِ بعد", matchedTaskId: null, createdProofId: null }, ...notExtracted };
   }
 
-  const hasMarker = hasStandaloneMarkerLine(video.description);
+  // منذ الإصدار 92 (قرار المدير 2026-11-30): لا علامة ولا شرط مدة — كل مقطع عام يُوثَّق.
+  // المقاطع المنشورة قبل لحظة الإلغاء تبقى بالقواعد القديمة (markerless=false).
+  const hasMarker = markerless || hasStandaloneMarkerLine(video.description);
 
   // العلامة *توثيق* تأكيد صريح من المدير بأن المقطع صالح للتوثيق، فتتجاوز شرط المدة القصيرة
   // (تلاواتنا الحقيقية أحيانًا قصيرة جدًا). المقطع القصير بلا علامة يبقى يُتجاهل كما كان دائمًا.
@@ -215,6 +237,7 @@ async function processChannel(channel: YoutubeChannel, trialMode: boolean): Prom
 
   if (!resolvedChannel.uploadsPlaylistId) return processed;
 
+  const since = await markerlessSince();
   const videoIds = await fetchRecentVideoIds(resolvedChannel.uploadsPlaylistId, MAX_RECENT_VIDEOS_PER_CHECK);
   if (videoIds.length === 0) {
     await db.update(youtubeChannelsTable).set({ lastCheckedAt: new Date() }).where(eq(youtubeChannelsTable.id, resolvedChannel.id));
@@ -244,7 +267,7 @@ async function processChannel(channel: YoutubeChannel, trialMode: boolean): Prom
           decision: { status: "historical" as const, reason: "نُشر قبل بدء مراقبة هذه القناة", matchedTaskId: null, createdProofId: null },
           extractedPrayer: null, extractedHijriDay: null, extractedHijriMonth: null,
         }
-      : await decideForVideo(resolvedChannel, video, url, trialMode);
+      : await decideForVideo(resolvedChannel, video, url, trialMode, video.publishedAt >= since);
 
     const row = {
       channelRowId: resolvedChannel.id,
@@ -264,12 +287,22 @@ async function processChannel(channel: YoutubeChannel, trialMode: boolean): Prom
       processedAt: new Date(),
     };
 
+    let rowId: number | undefined;
     if (alreadyKnown) {
-      await db.update(youtubeVideosTable).set(row).where(eq(youtubeVideosTable.videoId, video.videoId));
+      const [u] = await db.update(youtubeVideosTable).set(row).where(eq(youtubeVideosTable.videoId, video.videoId)).returning({ id: youtubeVideosTable.id });
+      rowId = u?.id;
     } else {
-      await db.insert(youtubeVideosTable).values(row);
+      const [i] = await db.insert(youtubeVideosTable).values(row).returning({ id: youtubeVideosTable.id });
+      rowId = i?.id;
     }
     processed += 1;
+    if (rowId && !trialMode && !isHistorical && video.publishedAt >= since && ASK_STATUSES.has(decision.status)) {
+      await startYoutubeAttribution({
+        videoRowId: rowId, title: video.title, url, channelName: resolvedChannel.displayName,
+        platformId: resolvedChannel.platformId, reciterId: resolvedChannel.reciterId,
+        status: decision.status, matchedTaskId: decision.matchedTaskId, choiceTaskIds: decision.choiceTaskIds,
+      }).catch((err) => console.error("[youtube-attribution] فشل إرسال السؤال:", err));
+    }
   }
 
   await db.update(youtubeChannelsTable).set({ lastCheckedAt: new Date() }).where(eq(youtubeChannelsTable.id, resolvedChannel.id));
@@ -300,6 +333,7 @@ export async function runYoutubeMonitorTick(): Promise<{ processed: number; skip
     }
   }
 
+  await processYoutubeAttributionTimeouts().catch((err) => console.error("[youtube-attribution] مهلة الاعتماد:", err));
   return { processed, skippedNoKey, channelsChecked };
 }
 
@@ -508,9 +542,10 @@ export async function reprocessChannelNeedsAttentionVideos(
 ): Promise<number> {
   const reasonSuffix = options?.reasonSuffix ?? "أُعيد فحصه تلقائيًا بعد تعديل بيانات القناة";
 
+  const since = await markerlessSince();
   const conditions = [
     eq(youtubeVideosTable.channelRowId, channel.id),
-    eq(youtubeVideosTable.hasMarker, true),
+    or(eq(youtubeVideosTable.hasMarker, true), gte(youtubeVideosTable.publishedAt, since))!,
     or(
       eq(youtubeVideosTable.status, "needs_review"),
       eq(youtubeVideosTable.status, "no_task"),
@@ -535,13 +570,17 @@ export async function reprocessChannelNeedsAttentionVideos(
 
   let reprocessed = 0;
   for (const row of affectedRows) {
-    if (!hasStandaloneMarkerLine(row.description)) continue;
+    const markerless = row.publishedAt >= since;
+    if (!markerless && !hasStandaloneMarkerLine(row.description)) continue;
 
-    const { decision, extractedPrayer, extractedHijriDay, extractedHijriMonth } = await decideAfterMarkerConfirmed(
+    const outcome = await decideAfterMarkerConfirmed(
       channel,
       { title: row.title, url: row.url, publishedAt: row.publishedAt, description: row.description },
       trialMode,
     );
+    // إعادة الفحص لا تفتح سؤال «شؤون أم تلفزيون؟» من جديد — يبقى للمراجعة اليدوية.
+    if (outcome.decision.status === "awaiting_choice") outcome.decision = { ...outcome.decision, status: "needs_review", choiceTaskIds: undefined };
+    const { decision, extractedPrayer, extractedHijriDay, extractedHijriMonth } = outcome;
 
     await db.update(youtubeVideosTable).set({
       extractedPrayer,
@@ -555,6 +594,12 @@ export async function reprocessChannelNeedsAttentionVideos(
     }).where(eq(youtubeVideosTable.id, row.id));
 
     reprocessed += 1;
+    if (!trialMode && markerless && ASK_STATUSES.has(decision.status)) {
+      await startYoutubeAttribution({
+        videoRowId: row.id, title: row.title, url: row.url, channelName: channel.displayName,
+        platformId: channel.platformId, reciterId: channel.reciterId, status: decision.status, matchedTaskId: decision.matchedTaskId,
+      }).catch((err) => console.error("[youtube-attribution] فشل تحديث الاعتماد:", err));
+    }
   }
 
   return reprocessed;

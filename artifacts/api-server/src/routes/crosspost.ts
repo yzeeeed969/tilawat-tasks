@@ -1,4 +1,5 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
+import { youtubePublishLog } from "../services/youtube-attribution";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -218,6 +219,9 @@ router.get("/crosspost/imam-apps", async (_req, res) => { res.json(await imamApp
 router.get("/crosspost/imam-apps/check", async (_req, res) => { res.json(await imamAppsCheck()); });
 router.post("/crosspost/imam-apps/enabled", async (req, res) => { res.json(await setImamAppsEnabled(Boolean(req.body?.enabled))); });
 router.post("/crosspost/imam-apps/run", async (_req, res) => { res.json(await runImamAppsPublish()); });
+router.get("/crosspost/yt-log", async (req, res) => {
+  res.json(await youtubePublishLog(Number(req.query.days) || 7));
+});
 router.get("/crosspost/fb-log", async (req, res) => {
   res.json(await fbPostsLog({ source: typeof req.query.source === "string" && req.query.source ? req.query.source : undefined, unmatched: req.query.unmatched === "1", days: Number(req.query.days) || 7 }));
 });

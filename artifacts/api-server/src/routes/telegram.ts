@@ -19,6 +19,7 @@ import { ensureTelegramSchema } from "../services/telegram-schema";
 import { handleMyChatMemberUpdate, processTelegramPost, storeChannelUpdate } from "../services/telegram-channel-monitor";
 import { captureDesignEntities, runDesignRelay } from "../services/telegram-design-relay";
 import { handleInstagramAttributionCallback } from "../services/instagram-attribution";
+import { handleYoutubeAttributionCallback } from "../services/youtube-attribution";
 
 const router = Router();
 
@@ -69,7 +70,8 @@ router.post("/telegram/webhook/:secret", async (req, res) => {
   }
   // ضغطات الأزرار: «أنا نشرته» لمنشورات إنستقرام.
   if (req.body?.callback_query) {
-    await handleInstagramAttributionCallback(req.body.callback_query).catch((err) => (req as any).log?.error?.({ err }, "telegram_callback_failed"));
+    const handled = await handleYoutubeAttributionCallback(req.body.callback_query).catch((err) => { (req as any).log?.error?.({ err }, "telegram_yt_callback_failed"); return true; });
+    if (!handled) await handleInstagramAttributionCallback(req.body.callback_query).catch((err) => (req as any).log?.error?.({ err }, "telegram_callback_failed"));
     res.json({ ok: true });
     return;
   }
