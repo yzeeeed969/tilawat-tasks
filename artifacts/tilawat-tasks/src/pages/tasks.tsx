@@ -1200,6 +1200,7 @@ function AdminTaskMobileCard({
             <div className="min-w-0">
               <p className="break-words text-sm font-semibold leading-6 text-foreground">{task.title}</p>
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                {(task as { source?: string }).source === "youtube_extra" && <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-full border bg-violet-50 text-violet-700 border-violet-200">إضافية</span>}
                 <WeeklyQuotaBadge task={task} />
                 <SeriesStoppedBadge task={task} />
                 <MemberCreatedTaskBadge task={task} />
@@ -3026,6 +3027,7 @@ function ReciterTaskCard({
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-medium">{task.title}</span>
+                        {(task as { source?: string }).source === "youtube_extra" && <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-full border bg-violet-50 text-violet-700 border-violet-200">إضافية</span>}
                         {task.recurrence && task.recurrence !== "none" && (
                           <span className={cn(
                             "inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full border",

@@ -52,6 +52,8 @@ export function ensureYoutubeAttributionSchema() {
           created_at timestamptz NOT NULL DEFAULT now()
         )`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_yt_attr_msgs_video ON youtube_attribution_messages(video_row_id)`);
+      // المهمة الإضافية المنشأة لمقطع بلا مهمة (الإصدار 94).
+      await db.execute(sql`ALTER TABLE youtube_attribution ADD COLUMN IF NOT EXISTS extra_task_id integer`);
       // لحظة إلغاء العلامة: ما نُشر قبلها يبقى بالقواعد القديمة (لا رسائل على مقاطع قديمة).
       await db.execute(sql`CREATE TABLE IF NOT EXISTS youtube_markerless (id integer PRIMARY KEY DEFAULT 1, since timestamptz NOT NULL DEFAULT now())`);
       await db.execute(sql`INSERT INTO youtube_markerless (id) VALUES (1) ON CONFLICT DO NOTHING`);
@@ -189,6 +191,42 @@ async function sendAsk(v: VideoInfo, kind: "task" | "choose" | "no_task", candid
   }
 }
 
+// ── المهام الإضافية (الإصدار 94، قرار المدير 2026-11-30) ─────────────────────────────────────
+// مقطع بلا مهمة يعتمده عضو ⇐ مهمة مكتملة «إضافية» باسمه (source = youtube_extra)، تُحسب في التقارير والمكتب.
+export const EXTRA_SOURCE = "youtube_extra";
+async function createExtraTask(videoRowId: number, memberId: number): Promise<number | null> {
+  const [v] = rowsOf(await db.execute(sql`
+    SELECT v.url, v.title, v.published_at, c.platform_id, c.reciter_id, r.name AS reciter, r.mosque,
+      (SELECT p.id FROM platform_pages p WHERE p.platform_id = c.platform_id AND p.reciter_id = c.reciter_id ORDER BY p.id LIMIT 1) AS page_id
+    FROM youtube_videos v JOIN youtube_channels c ON c.id = v.channel_row_id LEFT JOIN reciters r ON r.id = c.reciter_id
+    WHERE v.id = ${videoRowId}`));
+  if (!v) return null;
+  const published = new Date(v.published_at);
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Riyadh", year: "numeric", month: "2-digit", day: "2-digit" }).format(published);
+  const title = `مقطع إضافي — ${v.reciter ?? "قارئ"} — يوتيوب`;
+  const [t] = rowsOf(await db.execute(sql`
+    INSERT INTO tasks (title, description, platform_id, member_id, reciter_id, page_id, status, start_date, due_date, completed_at, submission_url, source, assignee_note, mosque)
+    VALUES (${title}, ${`مهمة إضافية: مقطع يوتيوب نُشر بلا مهمة في الجدول — ${String(v.title).slice(0, 200)}`}, ${Number(v.platform_id)}, ${memberId},
+      ${v.reciter_id == null ? null : Number(v.reciter_id)}, ${v.page_id == null ? null : Number(v.page_id)}, 'completed',
+      ${`${day} 00:00:00`}::timestamp, ${`${day} 00:00:00`}::timestamp, ${published.toISOString()}::timestamptz AT TIME ZONE 'UTC', ${String(v.url)}, ${EXTRA_SOURCE}, 'مهمة إضافية', ${v.mosque == null ? null : String(v.mosque)})
+    RETURNING id`));
+  const taskId = Number(t.id);
+  await db.execute(sql`INSERT INTO task_proofs (task_id, url, note) VALUES (${taskId}, ${String(v.url)}, ${`مهمة إضافية من مقطع يوتيوب بلا مهمة — اعتمده العضو من تيليجرام`})`);
+  await db.execute(sql`INSERT INTO activity_log (user_name, action, entity_type, entity_id, entity_name) VALUES ('اعتماد الناشر (يوتيوب)', 'youtube_extra_task_created', 'task', ${taskId}, ${title})`).catch(() => {});
+  await db.execute(sql`UPDATE youtube_attribution SET extra_task_id = ${taskId} WHERE video_row_id = ${videoRowId}`);
+  return taskId;
+}
+// ظهرت مهمة حقيقية لنفس المقطع (إعادة الفحص أو الربط اليدوي) ⇐ المهمة الإضافية إلى السلة، والناشر يبقى.
+export async function onYoutubeVideoLinkedToTask(videoRowId: number, taskId: number): Promise<void> {
+  await ensureYoutubeAttributionSchema();
+  const [a] = rowsOf(await db.execute(sql`SELECT extra_task_id FROM youtube_attribution WHERE video_row_id = ${videoRowId}`));
+  if (!a) return;
+  if (a.extra_task_id) {
+    await db.execute(sql`UPDATE tasks SET deleted_at = now() WHERE id = ${Number(a.extra_task_id)} AND source = ${EXTRA_SOURCE} AND deleted_at IS NULL`);
+  }
+  await db.execute(sql`UPDATE youtube_attribution SET kind = CASE WHEN kind = 'no_task' THEN 'task' ELSE kind END, task_id = ${taskId}, extra_task_id = NULL WHERE video_row_id = ${videoRowId}`);
+}
+
 // يُستدعى من مراقبة يوتيوب بعد معالجة مقطع جديد (بلا علامة، بعد لحظة الإلغاء، خارج وضع التجربة).
 export async function startYoutubeAttribution(input: {
   videoRowId: number; title: string; url: string; channelName: string; platformId: number; reciterId: number;
@@ -199,7 +237,7 @@ export async function startYoutubeAttribution(input: {
   if (existing) {
     // سبق السؤال (مثلًا «بلا مهمة») ثم وُثّق لاحقًا بإعادة الفحص: نربط المهمة فقط بلا رسائل جديدة.
     if (input.status === "documented" && input.matchedTaskId && !existing.task_id) {
-      await db.execute(sql`UPDATE youtube_attribution SET task_id = ${input.matchedTaskId} WHERE video_row_id = ${input.videoRowId}`);
+      await onYoutubeVideoLinkedToTask(input.videoRowId, input.matchedTaskId);
     }
     return;
   }
@@ -326,7 +364,12 @@ export async function handleYoutubeAttributionCallback(callback: any): Promise<b
   if (updated.length === 0) { await answer("سبق تحديده"); return true; }
   const names = await memberNames([memberId]);
   const name = names.get(memberId) ?? `عضو ${memberId}`;
-  await finalizeMessages(videoRowId, `✅ <b>الناشر: ${esc(name)}</b>${how === "admin" ? " (حدّده المدير)" : ""}`);
+  let extraNote = "";
+  if (attr.kind === "no_task" && !attr.task_id) {
+    const extraId = await createExtraTask(videoRowId, memberId).catch((e) => { console.error("[youtube-attribution] مهمة إضافية:", e); return null; });
+    if (extraId) extraNote = `\n➕ أُضيفت له مهمة إضافية مكتملة (#${extraId})`;
+  }
+  await finalizeMessages(videoRowId, `✅ <b>الناشر: ${esc(name)}</b>${how === "admin" ? " (حدّده المدير)" : ""}${extraNote}`);
   await answer(`تم — سُجّل باسم ${name}`);
   return true;
 }
@@ -355,7 +398,7 @@ export async function youtubePublishLog(days: number) {
   const since = await markerlessSince();
   const videos = rowsOf(await db.execute(sql`
     SELECT v.id, v.title, v.url, v.published_at, v.status, v.decision_reason, v.matched_task_id, t.title AS task_title,
-      c.display_name AS channel, a.kind, a.status AS attr_status, a.candidates, pm.name AS posted_by
+      c.display_name AS channel, a.kind, a.status AS attr_status, a.candidates, a.extra_task_id, pm.name AS posted_by
     FROM youtube_videos v
     JOIN youtube_channels c ON c.id = v.channel_row_id
     LEFT JOIN tasks t ON t.id = v.matched_task_id
@@ -384,6 +427,7 @@ export async function youtubePublishLog(days: number) {
       channel: String(v.channel), status: String(v.status), reason: v.decision_reason == null ? null : String(v.decision_reason),
       taskId: v.matched_task_id == null ? null : Number(v.matched_task_id), taskTitle: v.task_title == null ? null : String(v.task_title),
       kind: v.kind == null ? null : String(v.kind), attribution: v.attr_status == null ? null : String(v.attr_status),
+      extraTaskId: v.extra_task_id == null ? null : Number(v.extra_task_id),
       postedBy: v.posted_by == null ? null : String(v.posted_by),
       candidates: (v.candidates ?? []).map((id: number) => names.get(Number(id)) ?? String(id)),
     })),

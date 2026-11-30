@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { onYoutubeVideoLinkedToTask } from "../services/youtube-attribution";
 import { and, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import {
   db,
@@ -295,6 +296,8 @@ router.post("/youtube/videos/:id/link", async (req, res) => {
     reviewedByUserId: (req as any).currentUser?.id ?? null,
     reviewedAt: new Date(),
   }).where(eq(youtubeVideosTable.id, id)).returning();
+  // إن كانت للمقطع مهمة إضافية (اعتمده عضو وهو بلا مهمة) ⇐ تُنقل للسلة، فلا يُحسب مرتين.
+  await onYoutubeVideoLinkedToTask(id, taskId).catch(() => {});
 
   res.json(updated);
 });

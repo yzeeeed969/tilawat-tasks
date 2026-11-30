@@ -6,10 +6,10 @@ import { useIsAdmin } from "@/lib/roles";
 // «المكتب» (الإصدار 89): الأعضاء كموظفين جالسين على طاولات في مكتب مفتوح، مرسوم من الأعلى.
 // للمدير فقط. الضغط على طاولة يفتح لوحة الموظف: مهامه الحالية وما أنجزه في الفترة (أسبوع افتراضيًا، أو شهر).
 
-type Item = { id: number; title: string; due: string | null; doneAt: string | null; platform: string | null; reciter: string | null; proof: string | null; shared: boolean };
+type Item = { id: number; title: string; due: string | null; doneAt: string | null; platform: string | null; reciter: string | null; proof: string | null; shared: boolean; extra?: boolean };
 type Member = {
   id: number; name: string; role: string; avatarUrl: string | null; lastLoginAt: string | null;
-  doneCount: number; doneToday: number; openCount: number; overdueCount: number; light: "green" | "yellow" | "grey";
+  doneCount: number; extraCount?: number; doneToday: number; openCount: number; overdueCount: number; light: "green" | "yellow" | "grey";
   open: Item[]; done: Item[]; gender: "m" | "f" | null;
 };
 
@@ -102,6 +102,7 @@ type Manager = {
   idle: Array<{ id: number; name: string; days: number | null }>;
   stars: Array<{ id: number; name: string; count: number }>;
   compare: { current: number; previous: number; days: number };
+  extras?: number;
 };
 
 // غرفة المدير: جدران زجاجية، طاولة تنفيذية، شاشة حال الفريق، طاولة اجتماعات ومكتبة.
@@ -255,7 +256,7 @@ function TaskRow({ t, today, done }: { t: Item; today: string; done: boolean }) 
   const late = !done && t.due && t.due < today;
   return (
     <li className={`rounded-lg border p-3 ${late ? "border-amber-400 bg-amber-50 dark:bg-amber-950/30" : "border-border"}`}>
-      <div className="font-medium leading-snug">{t.title}</div>
+      <div className="font-medium leading-snug">{t.title}{t.extra && <span className="mr-2 rounded bg-violet-100 px-1.5 py-0.5 text-[11px] font-semibold text-violet-800">إضافية</span>}</div>
       <div className="mt-1 text-xs text-muted-foreground flex flex-wrap gap-x-3 gap-y-1">
         {t.platform && <span>{t.platform}</span>}
         {t.reciter && <span>{t.reciter}</span>}
@@ -365,6 +366,7 @@ export default function OfficePage() {
                   <h3 className="font-bold mb-2">📈 مقارنة بالفترة السابقة</h3>
                   <p className="text-sm leading-7">
                     أُنجز <b>{g.compare.current}</b> مهمة، مقابل <b>{g.compare.previous}</b> في نفس الأيام ({g.compare.days}) من {period === "week" ? "الأسبوع الماضي" : "الشهر الماضي"}.
+                    {g.extras ? <> منها <b className="text-violet-700">{g.extras}</b> مهمة إضافية (مقاطع بلا مهمة اعتمدها الأعضاء).</> : null}
                     {" "}<span className={diff >= 0 ? "text-green-600 font-semibold" : "text-red-600 font-semibold"}>{diff >= 0 ? `زيادة ${diff}` : `نقص ${-diff}`}</span>
                   </p>
                 </section>
@@ -418,7 +420,7 @@ export default function OfficePage() {
                 </div>
               </SheetHeader>
               <div className="grid grid-cols-3 gap-2 my-4 text-center">
-                <div className="rounded-lg border p-2"><div className="text-xl font-bold text-green-600">{current.doneCount}</div><div className="text-xs text-muted-foreground">أنجز</div></div>
+                <div className="rounded-lg border p-2"><div className="text-xl font-bold text-green-600">{current.doneCount}</div><div className="text-xs text-muted-foreground">أنجز{current.extraCount ? ` (منها ${current.extraCount} إضافية)` : ""}</div></div>
                 <div className="rounded-lg border p-2"><div className="text-xl font-bold">{current.openCount}</div><div className="text-xs text-muted-foreground">حالية</div></div>
                 <div className="rounded-lg border p-2"><div className="text-xl font-bold text-amber-600">{current.overdueCount}</div><div className="text-xs text-muted-foreground">متأخرة</div></div>
               </div>

@@ -73,7 +73,7 @@ export async function officeData(period: string) {
     WHERE m.is_active = true AND COALESCE(s.hidden, false) = false ORDER BY m.id`));
   // المهام المعنية: المنجزة في الفترة + غير المنجزة المستحقة حتى نهاية الفترة (المتأخرة: آخر 60 يومًا فقط).
   const tasks = rowsOf(await db.execute(sql`
-    SELECT t.id, t.title, t.status, to_char(t.due_date, 'YYYY-MM-DD') AS due,
+    SELECT t.id, t.title, t.status, t.source, to_char(t.due_date, 'YYYY-MM-DD') AS due,
            to_char((t.completed_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Riyadh', 'YYYY-MM-DD') AS done_day,
            t.completed_at, pl.name AS platform, r.name AS reciter,
            COALESCE((SELECT tp.url FROM task_proofs tp WHERE tp.task_id = t.id AND tp.deleted_at IS NULL ORDER BY tp.is_supplementary, tp.id LIMIT 1), t.submission_url) AS proof,
@@ -96,10 +96,12 @@ export async function officeData(period: string) {
     const item = (t: any) => ({
       id: Number(t.id), title: String(t.title), due: t.due ?? null, doneAt: t.completed_at ?? null,
       platform: t.platform ?? null, reciter: t.reciter ?? null, proof: t.proof ?? null, shared: (t.member_ids as number[]).length > 1,
+      extra: t.source === "youtube_extra",
     });
     return {
       id: Number(m.id), name: String(m.name), role: String(m.role ?? ""), gender: m.gender ?? null, avatarUrl: m.avatar_url ?? null, lastLoginAt: m.last_login_at ?? null,
       doneCount: done.length, doneToday, openCount: open.length, overdueCount: overdue.length,
+      extraCount: done.filter((t) => t.source === "youtube_extra").length,
       light: doneToday > 0 ? "green" : overdue.length > 0 ? "yellow" : "grey",
       open: open.slice(0, 25).map(item), done: done.slice(0, 25).map(item),
     };
@@ -138,6 +140,7 @@ export async function officeData(period: string) {
     overdue: out.filter((m) => m.overdueCount > 0).sort((a, b) => b.overdueCount - a.overdueCount).map((m) => ({ id: m.id, name: m.name, count: m.overdueCount })),
     idle: out.map((m) => ({ id: m.id, name: m.name, days: daysSince(lastMap.get(m.id)) }))
       .filter((x) => x.days === null || x.days >= 3).sort((a, b) => (b.days ?? 999) - (a.days ?? 999)),
+    extras: out.reduce((s, m) => s + m.extraCount, 0),
     stars: [...out].filter((m) => m.doneCount > 0).sort((a, b) => b.doneCount - a.doneCount).slice(0, 3).map((m) => ({ id: m.id, name: m.name, count: m.doneCount })),
     compare: { current: Number(cur?.n ?? 0), previous: Number(prev?.n ?? 0), days: elapsed },
   } : null;

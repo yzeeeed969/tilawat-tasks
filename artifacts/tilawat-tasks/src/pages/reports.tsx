@@ -364,6 +364,8 @@ export default function Reports() {
         return {
           member: stat.member,
           completed: completed.length,
+          // مهام «إضافية» (مقاطع يوتيوب بلا مهمة اعتمدها العضو) — الإصدار 94.
+          extra: completed.filter((t) => (t as { source?: string }).source === "youtube_extra").length,
           onTime: completed.filter(isCompletedOnTime).length,
           late: completed.filter(isCompletedLate).length,
           created: mine.filter((t) => (period === "all" ? true : inPeriod(t.createdAt))).length,
@@ -527,7 +529,8 @@ export default function Reports() {
       for (const row of memberRows) {
         const lateStr = row.late > 0 ? ` | 🟠 متأخرة: ${row.late}` : "";
         const overdueStr = row.overdue > 0 ? ` | ⚠️ غير مكتملة متأخرة: ${row.overdue}` : "";
-        lines.push(`• *${getDisplayMemberName(row.member)}*: ✅ ${row.completed} مكتملة | 🟢 في الوقت: ${row.onTime}${lateStr}${overdueStr}`);
+        const extraStr = row.extra > 0 ? ` (منها ${row.extra} إضافية)` : "";
+        lines.push(`• *${getDisplayMemberName(row.member)}*: ✅ ${row.completed} مكتملة${extraStr} | 🟢 في الوقت: ${row.onTime}${lateStr}${overdueStr}`);
       }
     }
 
@@ -830,6 +833,7 @@ export default function Reports() {
                 <TableHead className="text-right font-bold">العضو</TableHead>
                 <TableHead className="text-right font-bold">الدور</TableHead>
                 <TableHead className="text-right font-bold text-green-600">مكتملة</TableHead>
+                <TableHead className="text-right font-bold text-violet-600">منها إضافية</TableHead>
                 <TableHead className="text-right font-bold text-emerald-600">في الوقت</TableHead>
                 <TableHead className="text-right font-bold text-orange-600">مكتملة متأخرة</TableHead>
                 <TableHead className="text-right font-bold text-sidebar-primary">منشأة</TableHead>
@@ -839,7 +843,7 @@ export default function Reports() {
             <TableBody>
               {memberRows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center text-muted-foreground py-10">لا توجد بيانات لهذه الفترة</TableCell>
+                  <TableCell colSpan={8} className="text-center text-muted-foreground py-10">لا توجد بيانات لهذه الفترة</TableCell>
                 </TableRow>
               ) : (
                 memberRows.map((row) => (
@@ -847,6 +851,7 @@ export default function Reports() {
                     <TableCell className="font-semibold">{getDisplayMemberName(row.member)}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{hideMemberNames ? "—" : row.member.role}</TableCell>
                     <TableCell><CountCell value={row.completed} tone="green" /></TableCell>
+                    <TableCell><span className={row.extra > 0 ? "font-bold text-violet-700" : "text-muted-foreground"}>{row.extra}</span></TableCell>
                     <TableCell><CountCell value={row.onTime} tone="emerald" /></TableCell>
                     <TableCell><CountCell value={row.late} tone="orange" /></TableCell>
                     <TableCell><CountCell value={row.created} tone="primary" /></TableCell>
