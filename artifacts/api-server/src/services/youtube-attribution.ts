@@ -5,7 +5,8 @@ import { documentTaskAutomatically } from "./auto-documentation";
 
 // «اعتماد الناشر» لمقاطع اليوتيوب (الإصدار 92، قرارات المدير 2026-11-30):
 // - كل مقطع عام يُنشر في القنوات المراقَبة يوثَّق بلا علامة في الوصف، ثم يُسأل الأعضاء في تلقرام:
-//   • مهمة لعضو واحد   ⇐ رسالة له بزر «✅ أعتمد أني نشرته» (لا تُحسب له حتى يضغط).
+//   • المستلمون = أعضاء صفحة القارئ في «المنصات والصفحات» (لا المسؤولون عن المهمة) — قرار 2026-11-30.
+//   • عضو واحد (غير المدير) ⇐ رسالة له بزر «✅ أعتمد أني نشرته» (لا تُحسب له حتى يضغط).
 //   • مهمة لأكثر من عضو ⇐ رسالة لكلٍّ منهم بزر «✋ نعم، أنا نشرته» — أول ضغطة تُثبت الناشر.
 //   • مهمتان (شؤون + تلفزيون) ⇐ لا توثيق حتى يختار العضو النوع بزرّين؛ ضغطه يوثّق المختارة ويسجّلها باسمه.
 //   • بلا مهمة ⇐ «هل أنت من نشره؟» لأعضاء صفحة القارئ على يوتيوب؛ يُسجَّل عملًا إضافيًا لمن يضغط.
@@ -83,6 +84,11 @@ async function taskMembers(taskIds: number[]): Promise<number[]> {
     ORDER BY m.id`));
   return rows.map((r) => Number(r.id));
 }
+// أعضاء مرتبطون بحساب مدير (لا يُحسبون عند تحديد «عضو واحد»: نسخة المدير تصلهم دائمًا).
+async function adminMemberIds(): Promise<Set<number>> {
+  const rows = rowsOf(await db.execute(sql`SELECT member_id FROM app_users WHERE role = 'admin' AND member_id IS NOT NULL`));
+  return new Set(rows.map((r) => Number(r.member_id)));
+}
 // أعضاء صفحة القارئ على منصة القناة.
 export async function channelMembers(platformId: number, reciterId: number): Promise<number[]> {
   const rows = rowsOf(await db.execute(sql`
@@ -145,7 +151,8 @@ async function sendAsk(v: VideoInfo, kind: "task" | "choose" | "no_task", candid
   const head = [`🎬 <b>مقطع جديد على يوتيوب — ${esc(v.channelName)}</b>`, esc(v.title), `<a href="${esc(v.url)}">فتح المقطع</a>`, ""];
   let memberText: string;
   let memberKeyboard: unknown[][];
-  const single = kind === "task" && candidates.length === 1;
+  const admins0 = await adminMemberIds();
+  const single = kind === "task" && candidates.filter((id) => !admins0.has(id)).length === 1;
   if (kind === "task") {
     head.push(`✅ وُثّقت به المهمة: ${esc(tasks[0]?.title ?? "")}`);
     memberText = [...head, single
@@ -199,18 +206,16 @@ export async function startYoutubeAttribution(input: {
   let kind: "task" | "choose" | "no_task";
   let taskIds: number[] = [];
   let candidates: number[];
+  // المستلمون = أعضاء صفحة القارئ في «المنصات والصفحات» (قرار المدير 2026-11-30)، وإن كانت الصفحة بلا أعضاء فالمسؤولون عن المهمة.
   if (input.status === "documented" && input.matchedTaskId) {
     kind = "task"; taskIds = [input.matchedTaskId];
-    candidates = await taskMembers(taskIds);
-    if (candidates.length === 0) candidates = await channelMembers(input.platformId, input.reciterId);
   } else if (input.status === "awaiting_choice" && input.choiceTaskIds?.length) {
     kind = "choose"; taskIds = input.choiceTaskIds;
-    candidates = await taskMembers(taskIds);
-    if (candidates.length === 0) candidates = await channelMembers(input.platformId, input.reciterId);
   } else {
     kind = "no_task";
-    candidates = await channelMembers(input.platformId, input.reciterId);
   }
+  candidates = await channelMembers(input.platformId, input.reciterId);
+  if (candidates.length === 0) candidates = await taskMembers(taskIds);
   const inserted = rowsOf(await db.execute(sql`
     INSERT INTO youtube_attribution (video_row_id, kind, task_id, choice_task_ids, candidates, status)
     VALUES (${input.videoRowId}, ${kind}, ${kind === "task" ? taskIds[0] : null}, ${kind === "choose" ? intArray(taskIds) : null},
@@ -292,8 +297,7 @@ export async function handleYoutubeAttributionCallback(callback: any): Promise<b
       await answer("تم التوثيق وسُجّلت باسمك");
     } else {
       // المدير حدد النوع: تُوثَّق المهمة، ثم يُسأل أعضاؤها من جديد عن الناشر.
-      const members = (await taskMembers([taskId]));
-      const newCandidates = members.length ? members : candidates;
+      const newCandidates = candidates;
       await db.execute(sql`UPDATE youtube_attribution SET kind = 'task', task_id = ${taskId}, candidates = ${intArray(newCandidates)},
         status = ${newCandidates.length ? "pending" : "no_members"}, asked_at = now() WHERE video_row_id = ${videoRowId}`);
       await finalizeMessages(videoRowId, `☑️ <b>حدد المدير النوع: ${label} — وُثّقت المهمة</b>`);

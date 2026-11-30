@@ -331,7 +331,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         { href: "/telegram-monitor", label: "مراقبة تلقرام", icon: Send, show: isAdmin },
         { href: "/instagram-monitor", label: "مراقبة إنستقرام", icon: Camera, show: isAdmin },
         { href: "/crosspost-monitor", label: "رفع يوتيوب ← فيسبوك", icon: Upload, show: isAdmin },
-        { href: "/publish-log", label: "سجل النشر — فيسبوك", icon: ScrollText, show: isAdmin },
+        { href: "/publish-log", label: "سجل النشر", icon: ScrollText, show: isAdmin },
       ].filter((item) => item.show),
     },
   ].filter((group) => group.items.length > 0);
