@@ -18,8 +18,8 @@ import {
 import { ensureTelegramSchema } from "../services/telegram-schema";
 import { handleMyChatMemberUpdate, processTelegramPost, storeChannelUpdate } from "../services/telegram-channel-monitor";
 import { captureDesignEntities, runDesignRelay } from "../services/telegram-design-relay";
-import { handleInstagramAttributionCallback } from "../services/instagram-attribution";
-import { handleYoutubeAttributionCallback } from "../services/youtube-attribution";
+import { handleInstagramAttributionCallback, sendPendingInstagramToChat } from "../services/instagram-attribution";
+import { handleYoutubeAttributionCallback, sendPendingYoutubeToChat } from "../services/youtube-attribution";
 
 const router = Router();
 
@@ -117,6 +117,9 @@ router.post("/telegram/webhook/:secret", async (req, res) => {
       chatId,
       "تم ربط حسابك في Telegram بنجاح.\nيمكنك الآن الرجوع إلى الموقع والضغط على <b>إرسال اختبار لي</b>.",
     );
+    // أسئلة «من نشره؟» التي ما زالت تنتظر وهو من أعضائها تصله الآن (قرار المدير 2026-11-30).
+    await sendPendingInstagramToChat(String(chatId)).catch(() => 0);
+    await sendPendingYoutubeToChat(String(chatId)).catch(() => 0);
     res.json({ ok: true });
   } catch {
     await replyToTelegramStart(

@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { resendInstagramAttribution } from "../services/instagram-attribution";
 import { asc } from "drizzle-orm";
 import { db, membersTable } from "@workspace/db";
 import { requireAdmin } from "../middlewares/auth";
@@ -212,6 +213,10 @@ router.post("/instagram/check-now", async (req, res) => {
   res.json({ ...result, facebook: await runFacebookCrosspostTick() });
 });
 
+// إعادة إرسال سؤال «من نشره؟» لمنشور ما زال بانتظار الاعتماد (مهلة جديدة 24 ساعة).
+router.post("/instagram/media/:id/attribution/resend", async (req, res) => {
+  res.json(await resendInstagramAttribution(Number(req.params.id)));
+});
 router.get("/instagram/media", async (req, res) => {
   const accountId = Number(req.query.accountId);
   res.json(await listInstagramMedia({

@@ -389,3 +389,38 @@ export async function youtubePublishLog(days: number) {
     })),
   };
 }
+
+// عند ربط عضو بتلقرام: تصله أسئلة مقاطع اليوتيوب التي ما زالت «بانتظار الاعتماد» وهو من أعضائها.
+export async function sendPendingYoutubeToChat(chatId: string): Promise<number> {
+  await ensureYoutubeAttributionSchema();
+  const [rec] = rowsOf(await db.execute(sql`${recipientSelect} AND r.chat_id = ${chatId} LIMIT 1`)).map(toRecipient);
+  if (!rec?.memberId) return 0;
+  const items = rowsOf(await db.execute(sql`SELECT a.video_row_id, a.kind, a.candidates, a.task_id, a.choice_task_ids FROM youtube_attribution a
+    WHERE a.status = 'pending' AND ${rec.memberId} = ANY(a.candidates)
+      AND NOT EXISTS (SELECT 1 FROM youtube_attribution_messages m WHERE m.video_row_id = a.video_row_id AND m.chat_id = ${chatId})`));
+  let sent = 0;
+  for (const a of items) {
+    // نص العضو: نأخذه من رسالة عضو سابقة لنفس المقطع إن وُجدت (نفس الصياغة والزر).
+    const [prev] = rowsOf(await db.execute(sql`SELECT base_text FROM youtube_attribution_messages WHERE video_row_id = ${Number(a.video_row_id)} AND base_text NOT LIKE '%نسخة المدير%' LIMIT 1`));
+    const candidates: number[] = (a.candidates ?? []).map(Number);
+    const admins0 = await adminMemberIds();
+    const single = a.kind === "task" && candidates.filter((id) => !admins0.has(id)).length === 1;
+    let keyboard: unknown[][];
+    if (a.kind === "choose") {
+      const tasks = await taskInfo((a.choice_task_ids ?? []).map(Number));
+      keyboard = [tasks.map((t) => ({ text: FILMING_LABEL[t.filmingType ?? "affairs"] ?? "🎥 تصوير الشؤون", callback_data: `${PREFIX}${Number(a.video_row_id)}:k${t.id}` }))];
+    } else {
+      keyboard = [[{ text: single ? "✅ أعتمد أني نشرته" : "✋ نعم، أنا نشرته", callback_data: `${PREFIX}${Number(a.video_row_id)}:me` }]];
+    }
+    let text = prev?.base_text ? String(prev.base_text) : "";
+    if (!text) {
+      const v = await videoRow(Number(a.video_row_id));
+      if (!v) continue;
+      text = [`🎬 <b>مقطع جديد على يوتيوب — ${esc(v.display_name)}</b>`, esc(v.title), `<a href="${esc(v.url)}">فتح المقطع</a>`, "",
+        a.kind === "no_task" ? "⚪ لا تقابله مهمة في الموقع.\n\nهل أنت من نشره؟" : "من نشر هذا المقطع؟"].join("\n");
+    }
+    await sendAndStore(Number(a.video_row_id), chatId, text, keyboard);
+    sent++;
+  }
+  return sent;
+}

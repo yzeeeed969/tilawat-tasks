@@ -230,3 +230,57 @@ export async function ensureTelegramWebhookAllowsCallbacks(): Promise<void> {
   if (allowed.length === 0 || allowed.includes("callback_query")) return; // الافتراضي يشمل callback_query
   await callTelegramApi("setWebhook", { url: info.result.url, allowed_updates: TELEGRAM_REQUIRED_UPDATES, drop_pending_updates: false });
 }
+
+// ── إعادة الإرسال (قرار المدير 2026-11-30) ──────────────────────────────────────────────
+// منشور «بانتظار الاعتماد»: يُرسل لمن لم تصله الرسالة بعد (مدراء وأعضاء مربوطون)، دون تكرار لمن وصلته.
+async function sendMissingForMedia(mediaId: number, onlyChat?: string): Promise<number> {
+  const [m] = rowsOf(await db.execute(sql`
+    SELECT im.id, im.permalink, im.attribution, im.attribution_candidates, a.username, r.name AS reciter
+    FROM instagram_media im JOIN instagram_accounts a ON a.id = im.account_id JOIN reciters r ON r.id = a.reciter_id
+    WHERE im.id = ${mediaId}`));
+  if (!m || m.attribution !== "pending") return 0;
+  const candidates: number[] = (m.attribution_candidates ?? []).map(Number);
+  const already = new Set(rowsOf(await db.execute(sql`SELECT chat_id FROM instagram_attribution_messages WHERE media_id = ${mediaId}`)).map((r) => String(r.chat_id)));
+  const names = await memberNames(candidates);
+  const account = `${escapeHtml(String(m.reciter))}${m.username ? ` (@${escapeHtml(String(m.username))})` : ""}`;
+  const baseText = [`📸 <b>منشور جديد على إنستقرام ${account}</b>`, `<a href="${escapeHtml(String(m.permalink ?? ""))}">فتح المقطع</a>`, "", "من نشر هذا المقطع؟"].join("\n");
+  let sent = 0;
+  const admins = await adminRecipients();
+  const adminChats = new Set(admins.map((a) => a.chatId));
+  for (const admin of admins) {
+    if (already.has(admin.chatId) || (onlyChat && admin.chatId !== onlyChat)) continue;
+    already.add(admin.chatId);
+    const keyboard = candidates.map((id) => [{ text: names.get(id) ?? `عضو ${id}`, callback_data: `${CALLBACK_PREFIX}${mediaId}:m${id}` }]);
+    await sendAndStore(mediaId, admin.chatId, `${baseText}\n<i>(نسخة المدير — اختر الناشر إن لم يحدّده الأعضاء خلال ${TIMEOUT_HOURS} ساعة يُنسب للعضو الأول تلقائيًا)</i>`, keyboard);
+    sent++;
+  }
+  for (const member of await recipientsForMembers(candidates)) {
+    if (already.has(member.chatId) || adminChats.has(member.chatId) || (onlyChat && member.chatId !== onlyChat)) continue;
+    already.add(member.chatId);
+    await sendAndStore(mediaId, member.chatId, baseText, [[{ text: "✋ أنا نشرته", callback_data: `${CALLBACK_PREFIX}${mediaId}:me` }]]);
+    sent++;
+  }
+  return sent;
+}
+
+// بطلب المدير: إعادة إرسال سؤال منشور ما زال «بانتظار الاعتماد»، مع مهلة جديدة (24 ساعة من الآن).
+export async function resendInstagramAttribution(mediaId: number): Promise<{ ok: boolean; sent: number; reason?: string }> {
+  await ensureAttributionSchema();
+  const [m] = rowsOf(await db.execute(sql`SELECT attribution FROM instagram_media WHERE id = ${mediaId}`));
+  if (!m) return { ok: false, sent: 0, reason: "المنشور غير موجود" };
+  if (m.attribution !== "pending") return { ok: false, sent: 0, reason: "المنشور ليس بانتظار الاعتماد" };
+  await db.execute(sql`UPDATE instagram_media SET attribution_asked_at = now() WHERE id = ${mediaId}`);
+  return { ok: true, sent: await sendMissingForMedia(mediaId) };
+}
+
+// عند ربط عضو بتلقرام: تصله أسئلة المنشورات التي ما زالت «بانتظار الاعتماد» وهو من أعضائها.
+export async function sendPendingInstagramToChat(chatId: string): Promise<number> {
+  await ensureAttributionSchema();
+  const [rec] = rowsOf(await db.execute(sql`SELECT COALESCE(r.member_id, u.member_id) AS member_id FROM telegram_recipients r
+    LEFT JOIN app_users u ON u.id = r.user_id WHERE r.chat_id = ${chatId} AND r.is_enabled = true LIMIT 1`));
+  if (!rec?.member_id) return 0;
+  const media = rowsOf(await db.execute(sql`SELECT id FROM instagram_media WHERE attribution = 'pending' AND ${Number(rec.member_id)} = ANY(attribution_candidates)`));
+  let sent = 0;
+  for (const row of media) sent += await sendMissingForMedia(Number(row.id), chatId);
+  return sent;
+}
