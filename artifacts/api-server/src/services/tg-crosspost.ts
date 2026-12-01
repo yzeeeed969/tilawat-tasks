@@ -389,6 +389,6 @@ export async function tgCrosspostOverview() {
     const t = await resolveTarget(c.username ? String(c.username) : null);
     mapped.push({ chatId: String(c.chat_id), title: c.title, username: c.username, botStatus: c.bot_status, seenAt: c.seen_at, target: t });
   }
-  const uploads = rowsOf(await db.execute(sql`SELECT id, chat_id, message_id, fb_page_name, reciter_name, title, status, reason, fb_video_id, attempts, file_size, width, height, created_at, uploaded_at FROM tg_fb_uploads ORDER BY id DESC LIMIT 40`));
+  const uploads = rowsOf(await db.execute(sql`SELECT id, chat_id, message_id, fb_page_id, fb_page_name, reciter_name, title, status, reason, fb_video_id, fb_reason, x_username, x_status, x_tweet_id, x_reason, attempts, file_size, width, height, created_at, uploaded_at FROM tg_fb_uploads ORDER BY id DESC LIMIT 40`));
   return { enabled: s.enabled, enabledAt: s.enabledAt, lastBridgeAt: s.lastBridgeAt, channels: mapped, uploads };
 }
