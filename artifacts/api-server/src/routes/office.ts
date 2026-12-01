@@ -77,7 +77,8 @@ export async function officeData(period: string) {
            to_char((t.completed_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Riyadh', 'YYYY-MM-DD') AS done_day,
            t.completed_at, pl.name AS platform, r.name AS reciter,
            COALESCE((SELECT tp.url FROM task_proofs tp WHERE tp.task_id = t.id AND tp.deleted_at IS NULL ORDER BY tp.is_supplementary, tp.id LIMIT 1), t.submission_url) AS proof,
-           ARRAY(SELECT DISTINCT x FROM unnest(array_append(ARRAY(SELECT tm.member_id FROM task_members tm WHERE tm.task_id = t.id), t.member_id)) AS x) AS member_ids
+           CASE WHEN t.credited_member_id IS NOT NULL THEN ARRAY[t.credited_member_id]
+                ELSE ARRAY(SELECT DISTINCT x FROM unnest(array_append(ARRAY(SELECT tm.member_id FROM task_members tm WHERE tm.task_id = t.id), t.member_id)) AS x) END AS member_ids
     FROM tasks t
     LEFT JOIN platforms pl ON pl.id = t.platform_id
     LEFT JOIN reciters r ON r.id = t.reciter_id
@@ -96,12 +97,12 @@ export async function officeData(period: string) {
     const item = (t: any) => ({
       id: Number(t.id), title: String(t.title), due: t.due ?? null, doneAt: t.completed_at ?? null,
       platform: t.platform ?? null, reciter: t.reciter ?? null, proof: t.proof ?? null, shared: (t.member_ids as number[]).length > 1,
-      extra: t.source === "youtube_extra",
+      extra: t.source === "youtube_extra" || t.source === "design_extra",
     });
     return {
       id: Number(m.id), name: String(m.name), role: String(m.role ?? ""), gender: m.gender ?? null, avatarUrl: m.avatar_url ?? null, lastLoginAt: m.last_login_at ?? null,
       doneCount: done.length, doneToday, openCount: open.length, overdueCount: overdue.length,
-      extraCount: done.filter((t) => t.source === "youtube_extra").length,
+      extraCount: done.filter((t) => t.source === "youtube_extra" || t.source === "design_extra").length,
       light: doneToday > 0 ? "green" : overdue.length > 0 ? "yellow" : "grey",
       open: open.slice(0, 25).map(item), done: done.slice(0, 25).map(item),
     };

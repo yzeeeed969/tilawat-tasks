@@ -80,6 +80,12 @@ type ProofCoverage = "with_proof" | "missing_proof" | "all_tasks";
 type ProofTaskStatus = "all" | "completed" | "incomplete";
 
 function taskAssignees(task: TaskWithDetails) {
+  // من اعتمد النشر من تيليجرام تُحسب له المهمة وحده (الإصدار 96)، وإلا فأعضاء المهمة في الجدول.
+  const credited = task as { creditedMemberId?: number | null; creditedMemberName?: string | null };
+  if (credited.creditedMemberId) {
+    const known = [...(task.members ?? []), task.member].find((m) => m?.id === credited.creditedMemberId);
+    return [known ?? ({ ...task.member, id: credited.creditedMemberId, name: credited.creditedMemberName ?? task.member.name } as typeof task.member)];
+  }
   return task.members && task.members.length > 0 ? task.members : [task.member];
 }
 
@@ -367,7 +373,7 @@ export default function Reports() {
           member: stat.member,
           completed: completed.length,
           // مهام «إضافية» (مقاطع يوتيوب بلا مهمة اعتمدها العضو) — الإصدار 94.
-          extra: completed.filter((t) => (t as { source?: string }).source === "youtube_extra").length,
+          extra: completed.filter((t) => ["youtube_extra", "design_extra"].includes(String((t as { source?: string }).source))).length,
           onTime: completed.filter(isCompletedOnTime).length,
           late: completed.filter(isCompletedLate).length,
           created: mine.filter((t) => (period === "all" ? true : inPeriod(t.createdAt))).length,

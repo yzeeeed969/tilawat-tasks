@@ -909,7 +909,8 @@ function TaskNoteLine({
   const note = typeof task.description === "string" ? task.description.trim() : "";
   const assigneeNote = typeof task.assigneeNote === "string" ? task.assigneeNote.trim() : "";
   const auto = automaticInfo(task);
-  if (!note && !assigneeNote && !auto) return null;
+  const credit = (task as { creditedMemberName?: string | null }).creditedMemberName ?? null;
+  if (!note && !assigneeNote && !auto && !credit) return null;
 
   const boxSpacing = compact ? "px-1.5 py-0.5 text-[10px] leading-snug" : "px-2 py-1 text-xs leading-relaxed";
 
@@ -920,6 +921,11 @@ function TaskNoteLine({
           <span className="inline-flex items-center rounded-full border border-teal-300 bg-white px-1.5 font-semibold">آلية</span>{" "}
           <span>{AUTOMATIC_LABEL[auto.kind] ?? "نشرها النظام آليًا"} — لا تُنسب لأحد</span>
           {auto.originId && <div><span className="font-semibold">أصل هذه المهمة: </span><a className="underline" href={`#task-${auto.originId}`}>{auto.originTitle ?? `مهمة ${auto.originId}`}</a></div>}
+        </div>
+      )}
+      {credit && (
+        <div className={cn("max-w-full whitespace-normal break-words rounded-md border border-emerald-200/80 bg-emerald-50/80 text-emerald-900", boxSpacing)}>
+          <span className="font-semibold">الناشر المعتمد: </span><span>{credit}</span> <span className="opacity-75">(تُحسب له)</span>
         </div>
       )}
       {auto && auto.branches.length > 0 && (
@@ -1237,7 +1243,7 @@ function AdminTaskMobileCard({
             <div className="min-w-0">
               <p className="break-words text-sm font-semibold leading-6 text-foreground">{task.title}</p>
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {(task as { source?: string }).source === "youtube_extra" && <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-full border bg-violet-50 text-violet-700 border-violet-200">إضافية</span>}
+                {["youtube_extra", "design_extra"].includes(String((task as { source?: string }).source)) && <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-full border bg-violet-50 text-violet-700 border-violet-200">إضافية</span>}
                 <WeeklyQuotaBadge task={task} />
                 <SeriesStoppedBadge task={task} />
                 <MemberCreatedTaskBadge task={task} />
@@ -3065,7 +3071,7 @@ function ReciterTaskCard({
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-medium">{task.title}</span>
-                        {(task as { source?: string }).source === "youtube_extra" && <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-full border bg-violet-50 text-violet-700 border-violet-200">إضافية</span>}
+                        {["youtube_extra", "design_extra"].includes(String((task as { source?: string }).source)) && <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-full border bg-violet-50 text-violet-700 border-violet-200">إضافية</span>}
                         {task.recurrence && task.recurrence !== "none" && (
                           <span className={cn(
                             "inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full border",

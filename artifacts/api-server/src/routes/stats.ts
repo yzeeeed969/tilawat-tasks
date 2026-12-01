@@ -59,7 +59,8 @@ router.get("/stats/members", async (_req, res) => {
 
   const stats = members.map((member) => {
     // الأعمال الآلية لا تُنسب لأي عضو (الإصدار 95).
-    const memberTasks = tasks.filter((t) => t.memberId === member.id && !t.automaticKind);
+    // من اعتمد النشر من تيليجرام تُحسب له المهمة (الإصدار 96)، وإلا فصاحبها في الجدول.
+    const memberTasks = tasks.filter((t) => (t.creditedMemberId ?? t.memberId) === member.id && !t.automaticKind);
     const completedTasks = memberTasks.filter((t) => t.status === "completed").length;
     const completedOnTimeTasks = memberTasks.filter(isCompletedOnTime).length;
     const completedLateTasks = memberTasks.filter(isCompletedLate).length;

@@ -7,6 +7,7 @@
 // بلا تخمين أبدًا، والقصر التام على منصتي تلقرام والتطبيق. الشاهد للجانبين: رابط الموقع من المنشور.
 
 import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { attributionActiveFor, processPublishAttributionTimeouts, startPublishAttribution } from "./publish-attribution";
 import { isOwnAppChannelPost, kickAutomaticTasks, runAutomaticTasksTick } from "./automatic-tasks";
 import {
   db,
@@ -370,6 +371,7 @@ async function processSide(post: typeof telegramChannelPostsTable.$inferSelect, 
   }
 
   if (match.kind === "match") {
+    const askApp = side === "app" && (await attributionActiveFor(post.publishedAt));
     const proofUrl = proofUrlForSide(post, side);
     if (!proofUrl) {
       await setSide(post.id, side, { status: "needs_review", reason: "تعذّر بناء رابط منشور تلقرام ليكون شاهدًا", taskId: match.taskId });
@@ -385,9 +387,20 @@ async function processSide(post: typeof telegramChannelPostsTable.$inferSelect, 
       meta: { side, postId: post.id, siteUrl: post.siteUrl, postUrl: post.postUrl },
       // منشور نشره النظام نفسه في قناة التطبيق ⇐ مهمة تلقرام العامة عمل آلي (الإصدار 95).
       automatic: side === "telegram" && (await isOwnAppChannelPost(Number(post.messageId))) ? { kind: "app_channel", originTaskId: post.appTaskId ?? null } : undefined,
+      // مهمة التطبيق: رسالة «من نشر هذه التلاوة في التطبيق؟» تقول إنها اكتملت (الإصدار 96).
+      skipTelegramCompletion: askApp,
     });
     if (result.documented) {
       await setSide(post.id, side, { status: "documented", reason: match.reason, taskId: match.taskId, proofId: result.createdProofId });
+      if (askApp) {
+        const pages = await db.execute(sql`SELECT id FROM platform_pages WHERE platform_id = ${platformId} AND reciter_id = ${post.reciterId}`);
+        const pageIds = ((Array.isArray(pages) ? pages : (pages as any).rows ?? []) as any[]).map((r) => Number(r.id));
+        await startPublishAttribution({
+          source: "app", refId: post.id, mode: "task", taskId: match.taskId,
+          title: String(post.caption ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2).join(" — ") || "تلاوة",
+          link: post.siteUrl ?? post.postUrl ?? null, pageIds,
+        }).catch((e) => console.error("[publish-attribution] app:", e));
+      }
     } else {
       await setSide(post.id, side, { status: "needs_review", reason: result.reason ?? "تعذّر التوثيق التلقائي", taskId: match.taskId });
     }
@@ -517,6 +530,7 @@ export async function runTelegramMonitorTick(): Promise<{ processed: number }> {
       .orderBy(telegramChannelPostsTable.id)
       .limit(200);
     for (const row of due) await processTelegramPost(row.id).catch(() => {});
+    await processPublishAttributionTimeouts().catch(() => 0);
     // الأعمال الآلية: تعليم المهام القادمة + توثيق قنوات المشايخ والتطبيقات + ربط الأصول (الإصدار 95).
     await runAutomaticTasksTick().catch(() => {});
     // تحويل التصاميم لقنوات القرّاء: إعادة محاولة ما فات + الدفعة القديمة لمرة واحدة (الإصدار 64).

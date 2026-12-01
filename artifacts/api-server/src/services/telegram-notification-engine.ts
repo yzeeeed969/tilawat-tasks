@@ -679,13 +679,13 @@ async function getCompletedTasksInWeek(start: Date, end: Date): Promise<WeeklyCo
       dueDate: tasksTable.dueDate,
       completedAt: tasksTable.completedAt,
       submissionUrl: tasksTable.submissionUrl,
-      memberId: tasksTable.memberId,
+      memberId: sql<number>`COALESCE(${tasksTable.creditedMemberId}, ${tasksTable.memberId})`,
       memberName: membersTable.name,
       platformName: platformsTable.name,
       reciterName: recitersTable.name,
     })
     .from(tasksTable)
-    .innerJoin(membersTable, eq(tasksTable.memberId, membersTable.id))
+    .innerJoin(membersTable, sql`${membersTable.id} = COALESCE(${tasksTable.creditedMemberId}, ${tasksTable.memberId})`)
     .innerJoin(platformsTable, eq(tasksTable.platformId, platformsTable.id))
     .leftJoin(recitersTable, eq(tasksTable.reciterId, recitersTable.id))
     .where(and(

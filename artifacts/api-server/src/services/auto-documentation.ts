@@ -16,6 +16,8 @@ export async function documentTaskAutomatically(input: {
   meta?: Record<string, unknown>;
   // عمل آلي (الإصدار 95): يُعلَّم بنوعه وأصله، ولا تُرسل رسائل «تم إكمال المهمة».
   automatic?: { kind: string; originTaskId?: number | null };
+  // ستتبعه رسالة «من نشره؟» (الإصدار 96): لا رسالة «تم إكمال مهمة» في تيليجرام — رسالة الاعتماد تقول ذلك.
+  skipTelegramCompletion?: boolean;
 }): Promise<{ documented: boolean; createdProofId: number | null; reason?: string }> {
   const [task] = await db
     .select({
@@ -69,7 +71,7 @@ export async function documentTaskAutomatically(input: {
   const notifyPayload = { id: input.taskId, title: task.title, memberId: task.memberId, submissionUrl, completedAt };
   if (!input.automatic && !task.automaticKind) {
     await notifyTaskCompleted(notifyPayload).catch(() => {});
-    await notifyTelegramTaskCompleted(notifyPayload).catch(() => {});
+    if (!input.skipTelegramCompletion) await notifyTelegramTaskCompleted(notifyPayload).catch(() => {});
   }
   await notifyDependentTasksReady(input.taskId).catch(() => {});
 
@@ -221,4 +223,12 @@ export async function addSupplementaryProof(input: {
     meta: input.meta ?? null,
   });
   return { added: true, createdProofId: proof.id };
+}
+
+// رسالة «تم إكمال مهمة» المؤجلة: حين لم تُرسل رسالة اعتماد لأحد (لا أعضاء/لا مستلمين).
+export async function sendDeferredCompletion(taskId: number) {
+  const [task] = await db.select({ id: tasksTable.id, title: tasksTable.title, memberId: tasksTable.memberId, submissionUrl: tasksTable.submissionUrl, completedAt: tasksTable.completedAt, automaticKind: tasksTable.automaticKind })
+    .from(tasksTable).where(eq(tasksTable.id, taskId)).limit(1);
+  if (!task || task.automaticKind) return;
+  await notifyTelegramTaskCompleted({ id: task.id, title: task.title, memberId: task.memberId, submissionUrl: task.submissionUrl, completedAt: task.completedAt }).catch(() => {});
 }

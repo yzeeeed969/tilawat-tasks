@@ -8,6 +8,7 @@
 //   إضافية لنفس المهمة دون تغيير حالتها ودون إشعار ثانٍ. مهمة أُكملت من خارج القناة لا تُمس.
 
 import { and, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import { attributionActiveFor, startPublishAttribution } from "./publish-attribution";
 import {
   db,
   tasksTable,
@@ -175,6 +176,7 @@ async function decideDesignPost(post: Post, channel: Channel, retried = false): 
     return;
   }
 
+  const askDesigners = !channel.trialMode && (await attributionActiveFor(post.publishedAt));
   const tasks = await dayTasks(channel, dateKey);
   const pending = tasks.filter((t) => t.status === "pending");
   const completed = tasks.filter((t) => t.status === "completed");
@@ -211,9 +213,12 @@ async function decideDesignPost(post: Post, channel: Channel, retried = false): 
       activityUserName: "مراقبة تلقرام — التصاميم (تلقائي)",
       activityAction: "telegram_design_documented",
       meta: { postId: post.id, postUrl: post.postUrl, dateKey },
+      skipTelegramCompletion: askDesigners,
     });
     if (result.documented) {
       await setDesignSide(post.id, { telegramStatus: "documented", telegramReason: `أول منشور لمهمة ${DAY_LABELS[post.dayOfWeek!]} ${dateKey}`, telegramTaskId: task.id, telegramProofId: result.createdProofId, extraIndex: null });
+      // «من نشرت هذا التصميم؟» لكل أعضاء صفحة القناة — من تضغط تُحسب لها مهمة اليوم (الإصدار 96).
+      if (askDesigners) await startPublishAttribution({ source: "design", refId: post.id, mode: "task", taskId: task.id, title: designTitle(post), link: post.postUrl, pageIds: [channel.pageId!] }).catch((e) => console.error("[publish-attribution] design:", e));
       return;
     }
     // سباق: أكملها منشور آخر للتو ⇐ نعيد التقييم مرة واحدة (فيصير إضافيًا).
@@ -234,11 +239,18 @@ async function decideDesignPost(post: Post, channel: Channel, retried = false): 
     });
     if (result.added) {
       await setDesignSide(post.id, { telegramStatus: "documented_extra", telegramReason: `منشور إضافي (${count + 1}) لمهمة ${DAY_LABELS[post.dayOfWeek!]} ${dateKey}`, telegramTaskId: task.id, telegramProofId: result.createdProofId, extraIndex: count + 1 });
+      // تصميم بعد مهمة اليوم: من تضغط تُسجَّل لها مهمة إضافية مكتملة (الإصدار 96).
+      if (askDesigners) await startPublishAttribution({ source: "design", refId: post.id, mode: "extra", taskId: task.id, title: designTitle(post), link: post.postUrl, pageIds: [channel.pageId!] }).catch((e) => console.error("[publish-attribution] design extra:", e));
       return;
     }
   }
 
   await setDesignSide(post.id, { telegramStatus: "no_task", telegramReason: noTaskReason(dateKey, post.dayOfWeek!, completed.length > 0), telegramTaskId: null });
+}
+
+function designTitle(post: Post) {
+  const line = String(post.caption ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !/^#\S+$/.test(l))[0];
+  return line ? line.slice(0, 200) : "تصميم";
 }
 
 function noTaskReason(dateKey: string, dow: number, hasCompletedOutside: boolean) {

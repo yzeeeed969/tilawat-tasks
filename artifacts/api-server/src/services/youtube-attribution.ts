@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { callTelegramApi } from "./telegram";
-import { documentTaskAutomatically } from "./auto-documentation";
+import { documentTaskAutomatically, sendDeferredCompletion } from "./auto-documentation";
 
 // «اعتماد الناشر» لمقاطع اليوتيوب (الإصدار 92، قرارات المدير 2026-11-30):
 // - كل مقطع عام يُنشر في القنوات المراقَبة يوثَّق بلا علامة في الوصف، ثم يُسأل الأعضاء في تلقرام:
@@ -125,7 +125,9 @@ async function sendAndStore(videoRowId: number, chatId: string, text: string, ke
   if (result.ok && result.result?.message_id) {
     await db.execute(sql`INSERT INTO youtube_attribution_messages (video_row_id, chat_id, message_id, base_text)
       VALUES (${videoRowId}, ${chatId}, ${result.result.message_id}, ${text})`);
+    return true;
   }
+  return false;
 }
 async function finalizeMessages(videoRowId: number, footer: string) {
   const messages = rowsOf(await db.execute(sql`SELECT chat_id, message_id, base_text FROM youtube_attribution_messages WHERE video_row_id = ${videoRowId}`));
@@ -147,7 +149,8 @@ async function taskInfo(taskIds: number[]) {
 }
 
 // يرسل رسائل السؤال حسب نوع الحالة (يُستدعى عند البدء، وبعد أن يحدد المدير نوع التصوير).
-async function sendAsk(v: VideoInfo, kind: "task" | "choose" | "no_task", candidates: number[], taskIds: number[]) {
+async function sendAsk(v: VideoInfo, kind: "task" | "choose" | "no_task", candidates: number[], taskIds: number[]): Promise<number> {
+  let delivered = 0;
   const names = await memberNames(candidates);
   const tasks = await taskInfo(taskIds);
   const head = [`🎬 <b>مقطع جديد على يوتيوب — ${esc(v.channelName)}</b>`, esc(v.title), `<a href="${esc(v.url)}">فتح المقطع</a>`, ""];
@@ -158,8 +161,8 @@ async function sendAsk(v: VideoInfo, kind: "task" | "choose" | "no_task", candid
   if (kind === "task") {
     head.push(`✅ وُثّقت به المهمة: ${esc(tasks[0]?.title ?? "")}`);
     memberText = [...head, single
-      ? `\nسُجّلت باسمك. اضغط الزر لاعتمادها خلال ${TIMEOUT_HOURS} ساعات، وإلا سُجّلت «بلا ناشر».`
-      : `\nمن نشر هذا المقطع؟ أول من يضغط تُحسب له (خلال ${TIMEOUT_HOURS} ساعات).`].join("\n");
+      ? `\nسُجّلت باسمك. اضغط الزر لاعتمادها خلال ${TIMEOUT_HOURS} ساعات.`
+      : `\nمن نشر هذا المقطع؟ أول من يضغط تُحسب له المهمة (خلال ${TIMEOUT_HOURS} ساعات).`].join("\n");
     memberKeyboard = [[{ text: single ? "✅ أعتمد أني نشرته" : "✋ نعم، أنا نشرته", callback_data: `${PREFIX}${v.videoRowId}:me` }]];
   } else if (kind === "choose") {
     head.push("يطابق مهمتين لنفس الصلاة. أي مهمة هذا المقطع؟");
@@ -182,13 +185,14 @@ async function sendAsk(v: VideoInfo, kind: "task" | "choose" | "no_task", candid
       : candidates.map((id) => [{ text: names.get(id) ?? `عضو ${id}`, callback_data: `${PREFIX}${v.videoRowId}:m${id}` }]);
     const who = candidates.length ? `الأعضاء: ${candidates.map((id) => esc(names.get(id) ?? id)).join("، ")}` : "⚠️ لا يوجد أعضاء لهذه المهمة/القناة";
     const hint = kind === "choose" ? "اختر النوع إن لم يختره الأعضاء." : "اختر الناشر إن لم يحدده الأعضاء.";
-    await sendAndStore(v.videoRowId, admin.chatId, `${head.join("\n")}\n${who}\n<i>(نسخة المدير — ${hint} بعد ${TIMEOUT_HOURS} ساعات بلا ضغط ⇐ «بلا ناشر»)</i>`, keyboard);
+    if (await sendAndStore(v.videoRowId, admin.chatId, `${head.join("\n")}\n${who}\n<i>(نسخة المدير — ${hint} بعد ${TIMEOUT_HOURS} ساعات بلا ضغط تبقى المهمة لصاحبها في الجدول)</i>`, keyboard)) delivered++;
   }
   for (const member of await recipientsForMembers(candidates)) {
     if (sent.has(member.chatId) || adminChats.has(member.chatId)) continue;
     sent.add(member.chatId);
-    await sendAndStore(v.videoRowId, member.chatId, memberText, memberKeyboard);
+    if (await sendAndStore(v.videoRowId, member.chatId, memberText, memberKeyboard)) delivered++;
   }
+  return delivered;
 }
 
 // ── المهام الإضافية (الإصدار 94، قرار المدير 2026-11-30) ─────────────────────────────────────
@@ -260,7 +264,9 @@ export async function startYoutubeAttribution(input: {
       ${intArray(candidates)}, ${candidates.length ? "pending" : "no_members"})
     ON CONFLICT (video_row_id) DO NOTHING RETURNING video_row_id`));
   if (inserted.length === 0) return;
-  await sendAsk({ videoRowId: input.videoRowId, title: input.title, url: input.url, channelName: input.channelName }, kind, candidates, taskIds);
+  const delivered = await sendAsk({ videoRowId: input.videoRowId, title: input.title, url: input.url, channelName: input.channelName }, kind, candidates, taskIds);
+  // لم تصل رسالة اعتماد لأحد ⇐ رسالة «تم إكمال مهمة» العادية للمدير.
+  if (delivered === 0 && kind === "task" && taskIds[0]) await sendDeferredCompletion(taskIds[0]);
 }
 
 async function videoRow(videoRowId: number) {
@@ -278,6 +284,7 @@ async function documentChosen(videoRowId: number, taskId: number): Promise<{ ok:
     taskId, proofUrl: String(v.url), publishedAt: new Date(v.published_at),
     note: `وثّقه النظام من مقطع يوتيوب بعد اختيار نوع التصوير في تلقرام — نُشر بتاريخ ${new Date(v.published_at).toISOString()}`,
     activityUserName: "مراقبة يوتيوب (اختيار من تلقرام)", activityAction: "youtube_video_documented", meta: { videoUrl: String(v.url) },
+    skipTelegramCompletion: true,
   });
   if (!r.documented) return { ok: false, reason: r.reason ?? "تعذّر التوثيق" };
   await db.execute(sql`UPDATE youtube_videos SET status = 'documented', matched_task_id = ${taskId}, created_proof_id = ${r.createdProofId},
@@ -330,6 +337,7 @@ export async function handleYoutubeAttributionCallback(callback: any): Promise<b
     if (memberPick) {
       await db.execute(sql`UPDATE youtube_attribution SET kind = 'task', task_id = ${taskId}, status = 'member', posted_by_member_id = ${myMember},
         attributed_at = now(), attributed_by_user_id = ${user.userId} WHERE video_row_id = ${videoRowId}`);
+      await db.execute(sql`UPDATE tasks SET credited_member_id = ${myMember} WHERE id = ${taskId}`);
       const names = await memberNames([myMember!]);
       await finalizeMessages(videoRowId, `✅ <b>وُثّقت مهمة ${label} — الناشر: ${esc(names.get(myMember!) ?? "")}</b>`);
       await answer("تم التوثيق وسُجّلت باسمك");
@@ -365,6 +373,11 @@ export async function handleYoutubeAttributionCallback(callback: any): Promise<b
   const names = await memberNames([memberId]);
   const name = names.get(memberId) ?? `عضو ${memberId}`;
   let extraNote = "";
+  // من يضغط تُحسب له المهمة في التقارير والمكتب (الإصدار 96).
+  if (attr.task_id) {
+    await db.execute(sql`UPDATE tasks SET credited_member_id = ${memberId} WHERE id = ${Number(attr.task_id)}`);
+    extraNote = "\nتُحسب المهمة له في التقارير والمكتب.";
+  }
   if (attr.kind === "no_task" && !attr.task_id) {
     const extraId = await createExtraTask(videoRowId, memberId).catch((e) => { console.error("[youtube-attribution] مهمة إضافية:", e); return null; });
     if (extraId) extraNote = `\n➕ أُضيفت له مهمة إضافية مكتملة (#${extraId})`;
@@ -386,7 +399,7 @@ export async function processYoutubeAttributionTimeouts(): Promise<number> {
         WHERE id = ${Number(r.video_row_id)} AND status = 'awaiting_choice'`);
       await finalizeMessages(Number(r.video_row_id), `⏱ <b>لم يُختر النوع خلال ${TIMEOUT_HOURS} ساعات — حُوّل للمراجعة في الموقع، و«بلا ناشر»</b>`);
     } else {
-      await finalizeMessages(Number(r.video_row_id), `⏱ <b>لم يعتمده أحد خلال ${TIMEOUT_HOURS} ساعات — سُجّل «بلا ناشر»</b>`);
+      await finalizeMessages(Number(r.video_row_id), `⏱ <b>لم يعتمده أحد خلال ${TIMEOUT_HOURS} ساعات — بقيت المهمة لصاحبها في الجدول</b>`);
     }
   }
   return rows.length;

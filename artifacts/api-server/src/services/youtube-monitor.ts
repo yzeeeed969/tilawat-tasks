@@ -108,6 +108,8 @@ async function documentTask(taskId: number, videoUrl: string, publishedAt: Date)
     activityUserName: "مراقبة يوتيوب (تلقائي)",
     activityAction: "youtube_video_documented",
     meta: { videoUrl },
+    // بعد إلغاء العلامة تتبعه رسالة الاعتماد وهي تقول إن المهمة اكتملت (دمج الرسالتين، الإصدار 96).
+    skipTelegramCompletion: publishedAt.getTime() >= (await markerlessSince()).getTime(),
   });
 }
 

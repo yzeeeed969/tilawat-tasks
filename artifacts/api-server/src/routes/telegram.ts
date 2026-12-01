@@ -20,6 +20,7 @@ import { handleMyChatMemberUpdate, processTelegramPost, storeChannelUpdate } fro
 import { captureDesignEntities, runDesignRelay } from "../services/telegram-design-relay";
 import { handleInstagramAttributionCallback, sendPendingInstagramToChat } from "../services/instagram-attribution";
 import { handleYoutubeAttributionCallback, sendPendingYoutubeToChat } from "../services/youtube-attribution";
+import { handlePublishAttributionCallback, sendPendingPublishToChat } from "../services/publish-attribution";
 
 const router = Router();
 
@@ -70,7 +71,8 @@ router.post("/telegram/webhook/:secret", async (req, res) => {
   }
   // ضغطات الأزرار: «أنا نشرته» لمنشورات إنستقرام.
   if (req.body?.callback_query) {
-    const handled = await handleYoutubeAttributionCallback(req.body.callback_query).catch((err) => { (req as any).log?.error?.({ err }, "telegram_yt_callback_failed"); return true; });
+    const handledPub = await handlePublishAttributionCallback(req.body.callback_query).catch((err) => { (req as any).log?.error?.({ err }, "telegram_pub_callback_failed"); return true; });
+    const handled = handledPub || await handleYoutubeAttributionCallback(req.body.callback_query).catch((err) => { (req as any).log?.error?.({ err }, "telegram_yt_callback_failed"); return true; });
     if (!handled) await handleInstagramAttributionCallback(req.body.callback_query).catch((err) => (req as any).log?.error?.({ err }, "telegram_callback_failed"));
     res.json({ ok: true });
     return;
@@ -120,6 +122,7 @@ router.post("/telegram/webhook/:secret", async (req, res) => {
     // أسئلة «من نشره؟» التي ما زالت تنتظر وهو من أعضائها تصله الآن (قرار المدير 2026-11-30).
     await sendPendingInstagramToChat(String(chatId)).catch(() => 0);
     await sendPendingYoutubeToChat(String(chatId)).catch(() => 0);
+    await sendPendingPublishToChat(String(chatId)).catch(() => 0);
     res.json({ ok: true });
   } catch {
     await replyToTelegramStart(

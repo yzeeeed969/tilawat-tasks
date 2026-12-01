@@ -60,6 +60,9 @@ export const tasksTable = pgTable("tasks", {
   automaticKind: text("automatic_kind"),
   // المهمة اليدوية التي تفرّع عنها هذا العمل الآلي (نشر التلاوة في تطبيق تلاوات الحرمين).
   originTaskId: integer("origin_task_id"),
+  // الناشر المعتمد من تيليجرام (الإصدار 96): من ضغط «أنا نشرته» تُحسب له المهمة في التقارير والمكتب.
+  // NULL ⇐ تبقى لصاحبها في الجدول.
+  creditedMemberId: integer("credited_member_id"),
   deletedAt: timestamp("deleted_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
