@@ -56,6 +56,9 @@ export function ensureXSchema() {
           page_id integer NOT NULL,
           created_at timestamptz NOT NULL DEFAULT now()
         )`);
+      // حساب عام تأتيه مقاطع قناة تيليجرام بعينها (لا شيخ): «تلاوات تطبيق الحرمين» ← قناة «تصاميم الحرمين» (قرار المدير 2026-12-01).
+      await db.execute(sql`ALTER TABLE x_accounts ADD COLUMN IF NOT EXISTS tg_handle text`);
+      await db.execute(sql`UPDATE x_accounts SET tg_handle = 'tasmim6017' WHERE lower(username) = 'tilawatalharam1' AND tg_handle IS NULL`);
       await db.execute(sql`CREATE TABLE IF NOT EXISTS x_settings (id integer PRIMARY KEY DEFAULT 1, enabled boolean NOT NULL DEFAULT false, updated_at timestamptz NOT NULL DEFAULT now())`);
       await db.execute(sql`INSERT INTO x_settings (id) VALUES (1) ON CONFLICT DO NOTHING`);
     })().catch((e) => { ready = null; throw e; });
@@ -86,12 +89,12 @@ export async function listXAccounts() {
   const pid = await xPlatformId();
   if (!pid) return [];
   const rows = rowsOf(await db.execute(sql`
-    SELECT pp.id, pp.name, pp.page_url, pp.reciter_id, r.name AS reciter_name, a.username, a.status, a.last_error, a.connected_at
+    SELECT pp.id, pp.name, pp.page_url, pp.reciter_id, r.name AS reciter_name, a.username, a.status, a.last_error, a.connected_at, a.tg_handle
     FROM platform_pages pp LEFT JOIN reciters r ON r.id = pp.reciter_id LEFT JOIN x_accounts a ON a.page_id = pp.id
     WHERE pp.platform_id = ${pid} ORDER BY pp.id`));
   return rows.map((r) => ({
     pageId: Number(r.id), name: String(r.name), url: r.page_url ?? null, handle: handleOfX(r.page_url), reciterId: r.reciter_id == null ? null : Number(r.reciter_id),
-    reciterName: r.reciter_name ?? null, connectedAs: r.username ?? null, status: r.status ?? "not_connected", lastError: r.last_error ?? null, connectedAt: r.connected_at ?? null,
+    reciterName: r.reciter_name ?? null, sourceChannel: r.tg_handle ?? null, connectedAs: r.username ?? null, status: r.status ?? "not_connected", lastError: r.last_error ?? null, connectedAt: r.connected_at ?? null,
   }));
 }
 
@@ -272,4 +275,12 @@ export async function xAccountForReciter(reciterId: number): Promise<{ pageId: n
   if (rows.length > 1) return { reason: "أكثر من حساب تويتر لهذا الشيخ — لا تخمين" };
   if (rows[0].status !== "connected") return { reason: `حساب تويتر @${rows[0].username} يحتاج إعادة ربط` };
   return { pageId: Number(rows[0].page_id), username: String(rows[0].username) };
+}
+
+// حساب تويتر عام مربوط بقناة تيليجرام بعينها (مثل قناة التصاميم).
+export async function xAccountForChannel(username: string | null): Promise<{ pageId: number; username: string } | null> {
+  if (!username) return null;
+  await ensureXSchema();
+  const [a] = rowsOf(await db.execute(sql`SELECT page_id, username FROM x_accounts WHERE lower(tg_handle) = ${username.replace(/^@/, "").toLowerCase()} AND status = 'connected' LIMIT 1`));
+  return a ? { pageId: Number(a.page_id), username: String(a.username) } : null;
 }

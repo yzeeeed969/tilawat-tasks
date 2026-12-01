@@ -14,7 +14,7 @@ type Upload = {
 };
 type Channel = { chatId: string; title: string | null; username: string | null };
 type Overview = { enabled: boolean; lastBridgeAt: string | null; channels: Channel[]; uploads: Upload[] };
-type XAccount = { pageId: number; name: string; handle: string | null; reciterName: string | null; connectedAs: string | null; status: string; lastError: string | null };
+type XAccount = { pageId: number; name: string; handle: string | null; reciterName: string | null; sourceChannel?: string | null; connectedAs: string | null; status: string; lastError: string | null };
 type XState = { enabled: boolean; configured: boolean; accounts: XAccount[] };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -108,6 +108,7 @@ export default function AutoPublishPage() {
               <div>
                 <div className="font-medium">{a.reciterName ?? a.name}</div>
                 <div className="text-xs text-muted-foreground" dir="ltr">@{a.handle}</div>
+                {a.sourceChannel && <div className="text-xs text-sky-700">مصدره: قناة تيليجرام <span dir="ltr">@{a.sourceChannel}</span></div>}
               </div>
               <div className="flex items-center gap-3">
                 {a.status === "connected" ? <Pill cls="bg-green-100 text-green-900">مربوط</Pill>

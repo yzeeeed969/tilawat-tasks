@@ -9,7 +9,7 @@
 //  • لا تكرار: (القناة، رقم الرسالة) فريد، وكذلك نفس العنوان لنفس الصفحة خلال 3 أيام.
 
 import { sql } from "drizzle-orm";
-import { postXVideo, xAccountForReciter, xEnabled, xTextOf } from "./x-client";
+import { postXVideo, xAccountForChannel, xAccountForReciter, xEnabled, xTextOf } from "./x-client";
 import { db } from "@workspace/db";
 import { ensureInstagramSchema } from "./instagram-schema";
 import { getFacebookConfig } from "./facebook-client";
@@ -206,10 +206,13 @@ export async function checkTgVideo(input: TgCheckInput): Promise<TgCheckResult> 
   const horizontal = input.width > 0 && input.height > 0 && input.width > input.height;
   const title = input.caption.trim();
 
+  // قناة عامة مربوطة بحساب تويتر عام (قناة التصاميم ← «تلاوات تطبيق الحرمين»): تويتر فقط، بلا فيسبوك.
+  const channelRoute = xOn ? await xAccountForChannel(input.username) : null;
   // فيسبوك: أفقي فقط (قرار المدير) — مقاس فيديو يوتيوب، لا الشورت.
   let fb: { pageId: string; pageName: string; reciterName: string } | null = null;
   let fbReason = "";
-  if (!s.enabled) fbReason = "فيسبوك معطّل";
+  if (channelRoute) fbReason = "قناة عامة — تويتر فقط";
+  else if (!s.enabled) fbReason = "فيسبوك معطّل";
   else if (!horizontal) fbReason = `ليس فيديو أفقيًا (${input.width}×${input.height}) — الشورت لا يُرفع لفيسبوك`;
   else {
     const target = await resolveTarget(input.username);
@@ -233,6 +236,7 @@ export async function checkTgVideo(input: TgCheckInput): Promise<TgCheckResult> 
   let xReason = "";
   let reciterName: string | null = fb?.reciterName ?? null;
   if (!xOn) xReason = "تويتر معطّل";
+  else if (channelRoute) x = channelRoute;
   else {
     const rec = await resolveReciterByHandle(input.username);
     if (!rec.ok) xReason = rec.reason;
