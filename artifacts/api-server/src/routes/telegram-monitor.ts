@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { listRecitationRelays } from "../services/telegram-recitation-relay";
 import { TELEGRAM_REQUIRED_UPDATES } from "../services/instagram-attribution";
 import { eq } from "drizzle-orm";
 import { db, platformsTable, platformPagesTable, recitersTable, telegramChannelPostsTable, telegramChannelsTable } from "@workspace/db";
@@ -183,6 +184,9 @@ router.post("/telegram-monitor/app-autopost", async (req, res) => {
   try { await setAppAutopostEnabled(req.body?.enabled === true); res.json(await appAutopostOverview()); } catch (err) { res.status(500).json({ message: (err as Error).message }); }
 });
 
+router.get("/telegram-monitor/recitation-relay", async (_req, res) => {
+  res.json({ relays: await listRecitationRelays(40) });
+});
 router.get("/telegram-monitor/design-relay", async (_req, res) => {
   try {
     const [targets, relays] = await Promise.all([listRelayTargets(), listDesignRelays(40)]);

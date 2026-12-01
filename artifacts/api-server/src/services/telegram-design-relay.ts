@@ -75,7 +75,7 @@ function telegramHandle(url: unknown): string | null {
   return m ? `@${m[1]}` : null;
 }
 
-async function loadTargets(telegramPlatformId: number | null): Promise<Map<number, Target>> {
+export async function loadTargets(telegramPlatformId: number | null): Promise<Map<number, Target>> {
   const rows = rowsOf(await db.execute(sql`
     SELECT pp.reciter_id, pp.page_url, pp.name AS page_name, r.name AS reciter_name
     FROM platform_pages pp JOIN reciters r ON r.id = pp.reciter_id
@@ -156,7 +156,7 @@ async function claim(postId: number, target: Target, backfill: boolean): Promise
   return rows.length > 0;
 }
 
-function friendlyError(error: string) {
+export function friendlyError(error: string) {
   if (/chat not found/i.test(error)) return "لم يُعثر على القناة — تأكد من رابطها في «المنصات والصفحات»";
   if (/not enough rights|need administrator|member list is inaccessible|not a member|bot is not a member|CHAT_WRITE_FORBIDDEN|have no rights/i.test(error)) return "البوت ليس مشرفًا في القناة (أضفه مشرفًا بصلاحية النشر)";
   return error;

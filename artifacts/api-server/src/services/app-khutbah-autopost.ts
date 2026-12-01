@@ -24,6 +24,7 @@ import { sendTelegramAudioUpload } from "./telegram";
 import { enqueueKhutbahForImamApp } from "./imam-apps-publish";
 import { compressAudioForTelegram } from "./audio-compress";
 import { processTelegramPost, storeChannelUpdate } from "./telegram-channel-monitor";
+import { relayRecitationToSheikh } from "./telegram-recitation-relay";
 import { notifyTelegramAdminsGeneric } from "./telegram-notification-engine";
 import { hijriOfGregorian, missingPreviousStage, prayerPostedFor } from "./app-autopost-order";
 
@@ -219,6 +220,7 @@ async function handle(e: Entry, channel: { chatId: string }) {
   const sent = await sendTelegramAudioUpload({ chatId: channel.chatId, file: blob, fileName, caption });
   if (!sent.ok) return fail(`رفض تيليجرام النشر: ${sent.error}`, false);
   await finish(e, "posted", null, Number(sent.result?.message_id ?? 0) || null);
+  await relayRecitationToSheikh({ kind: "khutbah", reciterName: e.reciter, sentMessage: sent.result }).catch((err) => console.error("[recitation-relay]", err));
   try {
     const stored = await storeChannelUpdate({ channel_post: sent.result });
     if (stored) await processTelegramPost(stored);

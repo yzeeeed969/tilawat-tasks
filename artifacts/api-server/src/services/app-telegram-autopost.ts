@@ -15,6 +15,7 @@ import { enqueuePrayerForImamApp, loginCheckOnce, runImamAppsPublish } from "./i
 import { compressAudioForTelegram } from "./audio-compress";
 import { ensureTelegramMonitorSchema } from "./telegram-monitor-schema";
 import { processTelegramPost, storeChannelUpdate } from "./telegram-channel-monitor";
+import { relayRecitationToSheikh, retryRecitationRelays } from "./telegram-recitation-relay";
 import { notifyTelegramAdminsGeneric } from "./telegram-notification-engine";
 import { khutbahAutopostOverview, runKhutbahAutopost } from "./app-khutbah-autopost";
 import { isFridayGregorian, missingPreviousStage, STAGE_LABEL } from "./app-autopost-order";
@@ -353,6 +354,8 @@ async function handlePost(id: number, html: string, channel: { id: number; chatI
   const sent = await sendTelegramAudioUpload({ chatId: channel.chatId, file: blob, fileName: compressed ? post.fileName.replace(/\.m4a$/i, ".mp3") : post.fileName, caption: post.caption });
   if (!sent.ok) return fail(`رفض تيليجرام النشر: ${sent.error}`, false);
   await finish(id, { status: "posted", title: parsed.title, reciter: post.reciter, messageId: Number(sent.result?.message_id ?? 0) || null });
+  // نسخة آلية في قناة الشيخ الخاصة (الإصدار 95).
+  await relayRecitationToSheikh({ kind: "prayer", reciterName: post.reciter, sentMessage: sent.result }).catch((e) => console.error("[recitation-relay]", e));
   // توثيق المهمتين كما لو نُشرت يدويًا (البوت لا يستقبل منشوراته عبر الـ webhook).
   try {
     const stored = await storeChannelUpdate({ channel_post: sent.result });
@@ -387,6 +390,7 @@ export async function runAppTelegramAutopost(): Promise<{ posted: number }> {
     if (!s.enabled) return { posted: 0 };
     const channel = await recitationsChannel();
     if (!channel) return { posted: 0 };
+    await retryRecitationRelays().catch(() => 0);
     let lastId = s.lastId ?? (await establishBaseline());
     const handled = new Set(rowsOf(await db.execute(sql`SELECT post_id FROM app_tg_autopost WHERE post_id >= ${lastId - LOOKBACK} AND (status IN ('posted','skipped') OR (status = 'failed' AND attempts >= ${MAX_ATTEMPTS}))`)).map((r) => Number(r.post_id)));
     let posted = 0;
