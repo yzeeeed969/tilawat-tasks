@@ -343,6 +343,11 @@ const TASK_SELECT = {
   originalReciterId: tasksTable.originalReciterId,
   filmingType: tasksTable.filmingType,
   mosque: tasksTable.mosque,
+  // الأعمال الآلية: النوع، والأصل اليدوي، وما تفرّع عن هذه المهمة آليًا.
+  automaticKind: tasksTable.automaticKind,
+  originTaskId: tasksTable.originTaskId,
+  originTaskTitle: sql<string | null>`(SELECT o.title FROM tasks o WHERE o.id = ${tasksTable.originTaskId})`,
+  branchTasks: sql<Array<{ id: number; title: string; kind: string; status: string }> | null>`(SELECT json_agg(json_build_object('id', b.id, 'title', b.title, 'kind', b.automatic_kind, 'status', b.status) ORDER BY b.id) FROM tasks b WHERE b.origin_task_id = ${tasksTable.id} AND b.deleted_at IS NULL)`,
   // حالة السلسلة (active / stopped …) لإظهار شارة «سلسلة متوقفة» على المهام المتبقية.
   seriesStatus: sql<string | null>`(SELECT ts.status::text FROM task_series ts WHERE ts.id = ${tasksTable.seriesId})`,
   deletedAt: tasksTable.deletedAt,

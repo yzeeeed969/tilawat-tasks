@@ -81,7 +81,7 @@ export async function officeData(period: string) {
     FROM tasks t
     LEFT JOIN platforms pl ON pl.id = t.platform_id
     LEFT JOIN reciters r ON r.id = t.reciter_id
-    WHERE t.deleted_at IS NULL AND (
+    WHERE t.deleted_at IS NULL AND t.automatic_kind IS NULL AND (
       (t.status = 'completed' AND to_char((t.completed_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Riyadh', 'YYYY-MM-DD') >= ${p.start}
                               AND to_char((t.completed_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Riyadh', 'YYYY-MM-DD') < ${p.end})
       OR (t.status <> 'completed' AND (t.due_date IS NULL OR (to_char(t.due_date, 'YYYY-MM-DD') < ${p.end} AND to_char(t.due_date, 'YYYY-MM-DD') >= ${addDays(p.today, -60)})))

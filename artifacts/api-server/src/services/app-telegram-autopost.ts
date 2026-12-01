@@ -16,6 +16,7 @@ import { compressAudioForTelegram } from "./audio-compress";
 import { ensureTelegramMonitorSchema } from "./telegram-monitor-schema";
 import { processTelegramPost, storeChannelUpdate } from "./telegram-channel-monitor";
 import { relayRecitationToSheikh, retryRecitationRelays } from "./telegram-recitation-relay";
+import { kickAutomaticTasks } from "./automatic-tasks";
 import { notifyTelegramAdminsGeneric } from "./telegram-notification-engine";
 import { khutbahAutopostOverview, runKhutbahAutopost } from "./app-khutbah-autopost";
 import { isFridayGregorian, missingPreviousStage, STAGE_LABEL } from "./app-autopost-order";
@@ -354,13 +355,14 @@ async function handlePost(id: number, html: string, channel: { id: number; chatI
   const sent = await sendTelegramAudioUpload({ chatId: channel.chatId, file: blob, fileName: compressed ? post.fileName.replace(/\.m4a$/i, ".mp3") : post.fileName, caption: post.caption });
   if (!sent.ok) return fail(`رفض تيليجرام النشر: ${sent.error}`, false);
   await finish(id, { status: "posted", title: parsed.title, reciter: post.reciter, messageId: Number(sent.result?.message_id ?? 0) || null });
-  // نسخة آلية في قناة الشيخ الخاصة (الإصدار 95).
-  await relayRecitationToSheikh({ kind: "prayer", reciterName: post.reciter, sentMessage: sent.result }).catch((e) => console.error("[recitation-relay]", e));
   // توثيق المهمتين كما لو نُشرت يدويًا (البوت لا يستقبل منشوراته عبر الـ webhook).
   try {
     const stored = await storeChannelUpdate({ channel_post: sent.result });
     if (stored) await processTelegramPost(stored);
   } catch { /* التوثيق يُعاد في الفحص الدوري لمراقبة تلقرام */ }
+  // نسخة آلية في قناة الشيخ الخاصة (الإصدار 95) — بعد تسجيل المنشور الأصلي ليُربط به توثيقها.
+  const relayed = await relayRecitationToSheikh({ kind: "prayer", reciterName: post.reciter, sentMessage: sent.result }).catch((e) => { console.error("[recitation-relay]", e); return "failed" as const; });
+  if (relayed === "sent") kickAutomaticTasks();
 }
 
 // خط الأساس: أحدث رقم موجود الآن (لا يُنشر ما قبله)، وما حوله من الموجود يُعلَّم «قبل التفعيل».

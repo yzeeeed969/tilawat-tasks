@@ -24,6 +24,7 @@ export function useNotifications() {
 
     for (const task of tasks) {
       if (task.status === "completed" || !task.dueDate) continue;
+      if ((task as { automaticKind?: string | null }).automaticKind) continue; // عمل آلي: بلا تنبيه
 
       const due = new Date(task.dueDate);
       const daysUntil = differenceInDays(due, new Date());

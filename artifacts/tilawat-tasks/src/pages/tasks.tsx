@@ -876,6 +876,27 @@ function MemberCreatedTaskBadge({ task }: { task: TaskWithDetails }) {
   );
 }
 
+// الأعمال الآلية (الإصدار 95): ينشرها النظام بنفسه — لا تُنسب لعضو ولا تصير «متأخرة».
+const AUTOMATIC_LABEL: Record<string, string> = {
+  app_channel: "نشرها النظام آليًا في قناة «تطبيق تلاوات الحرمين»",
+  sheikh_channel: "نشرها النظام آليًا في قناة الشيخ الخاصة",
+  imam_app: "نشرها النظام آليًا في تطبيق الشيخ",
+};
+const AUTOMATIC_SHORT: Record<string, string> = {
+  app_channel: "قناة تطبيق تلاوات الحرمين",
+  sheikh_channel: "قناة الشيخ",
+  imam_app: "تطبيق الشيخ",
+};
+function automaticInfo(task: unknown) {
+  const t = task as { automaticKind?: string | null; originTaskId?: number | null; originTaskTitle?: string | null; branchTasks?: Array<{ id: number; title: string; kind: string; status: string }> | null };
+  const branches = Array.isArray(t.branchTasks) ? t.branchTasks : [];
+  if (!t.automaticKind && branches.length === 0) return null;
+  return { kind: t.automaticKind ?? null, originId: t.originTaskId ?? null, originTitle: t.originTaskTitle ?? null, branches };
+}
+function isAutomaticTask(task: unknown) {
+  return Boolean((task as { automaticKind?: string | null }).automaticKind);
+}
+
 function TaskNoteLine({
   task,
   className,
@@ -887,12 +908,28 @@ function TaskNoteLine({
 }) {
   const note = typeof task.description === "string" ? task.description.trim() : "";
   const assigneeNote = typeof task.assigneeNote === "string" ? task.assigneeNote.trim() : "";
-  if (!note && !assigneeNote) return null;
+  const auto = automaticInfo(task);
+  if (!note && !assigneeNote && !auto) return null;
 
   const boxSpacing = compact ? "px-1.5 py-0.5 text-[10px] leading-snug" : "px-2 py-1 text-xs leading-relaxed";
 
   return (
     <div className={cn("space-y-1", className)}>
+      {auto?.kind && (
+        <div className={cn("max-w-full whitespace-normal break-words rounded-md border border-teal-200/80 bg-teal-50/80 text-teal-900", boxSpacing)}>
+          <span className="inline-flex items-center rounded-full border border-teal-300 bg-white px-1.5 font-semibold">آلية</span>{" "}
+          <span>{AUTOMATIC_LABEL[auto.kind] ?? "نشرها النظام آليًا"} — لا تُنسب لأحد</span>
+          {auto.originId && <div><span className="font-semibold">أصل هذه المهمة: </span><a className="underline" href={`#task-${auto.originId}`}>{auto.originTitle ?? `مهمة ${auto.originId}`}</a></div>}
+        </div>
+      )}
+      {auto && auto.branches.length > 0 && (
+        <div className={cn("max-w-full whitespace-normal break-words rounded-md border border-teal-200/80 bg-teal-50/60 text-teal-900", boxSpacing)}>
+          <span className="font-semibold">تفرّع عن هذه المهمة آليًا: </span>
+          {auto.branches.map((b, i) => (
+            <span key={b.id}>{i > 0 && "، "}<a className="underline" href={`#task-${b.id}`}>{AUTOMATIC_SHORT[b.kind] ?? b.title}</a>{b.status === "completed" ? " ✓" : ""}</span>
+          ))}
+        </div>
+      )}
       {note && (
         <div className={cn("max-w-full whitespace-normal break-words rounded-md border border-amber-200/80 bg-amber-50/80 text-amber-900", boxSpacing)}>
           <span className="font-semibold">ملاحظة: </span>
@@ -3010,6 +3047,7 @@ function ReciterTaskCard({
               {ptasks.map((task) => {
                 const taskMembers = task.members?.length > 0 ? task.members : [task.member];
                 const isOverdue =
+                  !isAutomaticTask(task) &&
                   task.dueDate &&
                   task.status !== "completed" &&
                   isPast(new Date(task.dueDate)) &&
@@ -3303,7 +3341,7 @@ export default function Tasks({ taskId }: { taskId?: number } = {}) {
     type Row = { task: (typeof tasks)[0]; key: string; isOverdue: boolean };
     const rows: Row[] = tasks.map((task) => {
       const d = task.dueDate ? startOfDay(new Date(task.dueDate)) : null;
-      const isOverdue = d ? isBefore(d, startOfDay(new Date())) && task.status !== "completed" : false;
+      const isOverdue = d && !isAutomaticTask(task) ? isBefore(d, startOfDay(new Date())) && task.status !== "completed" : false;
       return { task, key: `${task.id}`, isOverdue };
     });
     const today = startOfDay(new Date());
@@ -5428,7 +5466,7 @@ export default function Tasks({ taskId }: { taskId?: number } = {}) {
                           const reciter = task.reciter as Reciter | null | undefined;
                           const isCompleted = task.status === "completed";
                           const taskDueDate = task.dueDate ? startOfDay(new Date(task.dueDate)) : null;
-                          const isOverdueTask = !!taskDueDate && isBefore(taskDueDate, today) && !isCompleted;
+                          const isOverdueTask = !!taskDueDate && !isAutomaticTask(task) && isBefore(taskDueDate, today) && !isCompleted;
                           return (
                             <div
                               key={task.id}
@@ -5685,6 +5723,7 @@ export default function Tasks({ taskId }: { taskId?: number } = {}) {
             <div className="space-y-3 md:hidden">
               {adminListTasks?.map((task) => {
                 const isOverdue =
+                  !isAutomaticTask(task) &&
                   Boolean(task.dueDate) &&
                   task.status !== "completed" &&
                   isPast(new Date(task.dueDate!)) &&
@@ -5734,6 +5773,7 @@ export default function Tasks({ taskId }: { taskId?: number } = {}) {
                 {adminListTasks?.map((task) => {
                   const reciter = task.reciter as Reciter | null | undefined;
                   const isOverdue =
+                    !isAutomaticTask(task) &&
                     task.dueDate &&
                     task.status !== "completed" &&
                     isPast(new Date(task.dueDate)) &&

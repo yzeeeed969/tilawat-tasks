@@ -55,6 +55,11 @@ export const tasksTable = pgTable("tasks", {
   // مسجد الصلاة: "haram" / "nabawi" / NULL. يُملأ تلقائيًا من مسجد القارئ عند وجوده، ويُختار يدويًا
   // للمهام العامة بلا قارئ (مثل مهام قناة تلقرام العامة). ثابت عند النيابة (مسجد الصلاة لا الإمام).
   mosque: text("mosque"),
+  // عمل آلي (الإصدار 95): ينشره النظام بنفسه ⇐ يُوثَّق آليًا، لا يُنسب لعضو، بلا تذكير ولا «متأخرة».
+  // app_channel (قناة تطبيق تلاوات الحرمين) / sheikh_channel (قناة الشيخ الخاصة) / imam_app (تطبيق الشيخ). NULL = يدوية.
+  automaticKind: text("automatic_kind"),
+  // المهمة اليدوية التي تفرّع عنها هذا العمل الآلي (نشر التلاوة في تطبيق تلاوات الحرمين).
+  originTaskId: integer("origin_task_id"),
   deletedAt: timestamp("deleted_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [

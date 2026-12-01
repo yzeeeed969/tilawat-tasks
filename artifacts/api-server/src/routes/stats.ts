@@ -6,8 +6,9 @@ const router = Router();
 
 const now = () => new Date();
 const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
-const isIncompleteOverdue = (task: { status: string; dueDate: Date | null }, today: Date) =>
-  task.status !== "completed" && task.dueDate && startOfDay(new Date(task.dueDate)) < today;
+// الأعمال الآلية لا تصير «متأخرة» أبدًا (الإصدار 95).
+const isIncompleteOverdue = (task: { status: string; dueDate: Date | null; automaticKind?: string | null }, today: Date) =>
+  !task.automaticKind && task.status !== "completed" && task.dueDate && startOfDay(new Date(task.dueDate)) < today;
 const isCompletedLate = (task: { status: string; dueDate: Date | null; completedAt?: Date | null }) =>
   task.status === "completed" &&
   Boolean(task.dueDate) &&
@@ -18,7 +19,7 @@ const isCompletedOnTime = (task: { status: string; dueDate: Date | null; complet
 
 router.get("/stats/overview", async (_req, res) => {
   const allTasks = await db
-    .select({ status: tasksTable.status, dueDate: tasksTable.dueDate, completedAt: tasksTable.completedAt })
+    .select({ status: tasksTable.status, dueDate: tasksTable.dueDate, completedAt: tasksTable.completedAt, automaticKind: tasksTable.automaticKind })
     .from(tasksTable)
     .where(isNull(tasksTable.deletedAt));
 
@@ -57,7 +58,8 @@ router.get("/stats/members", async (_req, res) => {
   const today = startOfDay(now());
 
   const stats = members.map((member) => {
-    const memberTasks = tasks.filter((t) => t.memberId === member.id);
+    // الأعمال الآلية لا تُنسب لأي عضو (الإصدار 95).
+    const memberTasks = tasks.filter((t) => t.memberId === member.id && !t.automaticKind);
     const completedTasks = memberTasks.filter((t) => t.status === "completed").length;
     const completedOnTimeTasks = memberTasks.filter(isCompletedOnTime).length;
     const completedLateTasks = memberTasks.filter(isCompletedLate).length;

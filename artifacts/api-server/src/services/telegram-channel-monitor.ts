@@ -7,6 +7,7 @@
 // بلا تخمين أبدًا، والقصر التام على منصتي تلقرام والتطبيق. الشاهد للجانبين: رابط الموقع من المنشور.
 
 import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { isOwnAppChannelPost, kickAutomaticTasks, runAutomaticTasksTick } from "./automatic-tasks";
 import {
   db,
   platformsTable,
@@ -382,6 +383,8 @@ async function processSide(post: typeof telegramChannelPostsTable.$inferSelect, 
       activityUserName: "مراقبة تلقرام (تلقائي)",
       activityAction: "telegram_post_documented",
       meta: { side, postId: post.id, siteUrl: post.siteUrl, postUrl: post.postUrl },
+      // منشور نشره النظام نفسه في قناة التطبيق ⇐ مهمة تلقرام العامة عمل آلي (الإصدار 95).
+      automatic: side === "telegram" && (await isOwnAppChannelPost(Number(post.messageId))) ? { kind: "app_channel", originTaskId: post.appTaskId ?? null } : undefined,
     });
     if (result.documented) {
       await setSide(post.id, side, { status: "documented", reason: match.reason, taskId: match.taskId, proofId: result.createdProofId });
@@ -464,6 +467,7 @@ export async function processTelegramPost(postId: number) {
       await setSide(post.id, side, { status: "needs_review", reason: `خطأ أثناء المعالجة: ${error instanceof Error ? error.message : String(error)}` }).catch(() => {});
     }
   }
+  kickAutomaticTasks();
 }
 
 // ── الفحص الدوري ────────────────────────────────────────────────────────────────────────────
@@ -513,6 +517,8 @@ export async function runTelegramMonitorTick(): Promise<{ processed: number }> {
       .orderBy(telegramChannelPostsTable.id)
       .limit(200);
     for (const row of due) await processTelegramPost(row.id).catch(() => {});
+    // الأعمال الآلية: تعليم المهام القادمة + توثيق قنوات المشايخ والتطبيقات + ربط الأصول (الإصدار 95).
+    await runAutomaticTasksTick().catch(() => {});
     // تحويل التصاميم لقنوات القرّاء: إعادة محاولة ما فات + الدفعة القديمة لمرة واحدة (الإصدار 64).
     if (enabledChannels.some((c) => c.kind === "designs")) await runDesignRelay().catch(() => {});
     return { processed: due.length };

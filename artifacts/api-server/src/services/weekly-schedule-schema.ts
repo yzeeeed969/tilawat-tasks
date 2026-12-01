@@ -10,6 +10,10 @@ async function runWeeklyScheduleSchemaEnsure() {
   await db.execute(sql`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS filming_type text`);
   // مسجد الصلاة (haram / nabawi). NULL لكل المهام القائمة — لا يُملأ للقديم.
   await db.execute(sql`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS mosque text`);
+  // الأعمال الآلية (الإصدار 95): نوعها والمهمة الأصل. NULL لكل المهام اليدوية.
+  await db.execute(sql`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS automatic_kind text`);
+  await db.execute(sql`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS origin_task_id integer`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_tasks_origin_task_id ON tasks(origin_task_id) WHERE origin_task_id IS NOT NULL`);
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS reciter_publishing_templates (

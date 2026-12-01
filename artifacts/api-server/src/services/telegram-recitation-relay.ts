@@ -13,6 +13,7 @@ import { db } from "@workspace/db";
 import { callTelegramApi } from "./telegram";
 import { normalizeName } from "./weekly-schedule-template";
 import { friendlyError, loadTargets } from "./telegram-design-relay";
+import { kickAutomaticTasks } from "./automatic-tasks";
 
 const LINK_LABEL = "قناة تطبيق تلاوات الحرمين";
 const CAPTION_LIMIT = 1024;
@@ -136,7 +137,7 @@ export async function retryRecitationRelays(): Promise<number> {
     let sent = 0;
     for (const r of rows) {
       const result = await copyTo({ source_chat: String(r.source_chat), source_message_id: Number(r.source_message_id), target_chat: String(r.target_chat), caption: String(r.caption ?? ""), caption_entities: r.caption_entities ?? [] });
-      if (result.ok) { sent++; await db.execute(sql`UPDATE telegram_recitation_relays SET status = 'sent', sent_at = now(), error = NULL, target_message_id = ${result.result?.message_id ?? null} WHERE id = ${Number(r.id)}`); }
+      if (result.ok) { sent++; kickAutomaticTasks(); await db.execute(sql`UPDATE telegram_recitation_relays SET status = 'sent', sent_at = now(), error = NULL, target_message_id = ${result.result?.message_id ?? null} WHERE id = ${Number(r.id)}`); }
       else await db.execute(sql`UPDATE telegram_recitation_relays SET status = 'failed', error = ${friendlyError(result.error ?? "خطأ غير معروف")} WHERE id = ${Number(r.id)}`);
       await sleep(1000);
     }

@@ -513,6 +513,8 @@ async function getTasksInRange(start: Date, end: Date) {
     .leftJoin(recitersTable, eq(tasksTable.reciterId, recitersTable.id))
     .where(and(
       isNull(tasksTable.deletedAt),
+      // الأعمال الآلية لا تُذكَّر ولا تتأخر ولا تُنسب لعضو (الإصدار 95).
+      isNull(tasksTable.automaticKind),
       gte(tasksTable.dueDate, start),
       lte(tasksTable.dueDate, end),
     ))
@@ -539,6 +541,8 @@ async function getOverdueTasks(cutoff: Date) {
     .leftJoin(recitersTable, eq(tasksTable.reciterId, recitersTable.id))
     .where(and(
       isNull(tasksTable.deletedAt),
+      // الأعمال الآلية لا تُذكَّر ولا تتأخر ولا تُنسب لعضو (الإصدار 95).
+      isNull(tasksTable.automaticKind),
       or(eq(tasksTable.status, "pending"), eq(tasksTable.status, "in_progress")),
       lte(tasksTable.dueDate, cutoff),
     ))
@@ -686,6 +690,8 @@ async function getCompletedTasksInWeek(start: Date, end: Date): Promise<WeeklyCo
     .leftJoin(recitersTable, eq(tasksTable.reciterId, recitersTable.id))
     .where(and(
       isNull(tasksTable.deletedAt),
+      // الأعمال الآلية لا تُذكَّر ولا تتأخر ولا تُنسب لعضو (الإصدار 95).
+      isNull(tasksTable.automaticKind),
       eq(tasksTable.status, "completed"),
       gte(tasksTable.completedAt, start),
       lte(tasksTable.completedAt, end),

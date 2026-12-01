@@ -14,6 +14,8 @@ export async function documentTaskAutomatically(input: {
   activityUserName: string;
   activityAction: string;
   meta?: Record<string, unknown>;
+  // عمل آلي (الإصدار 95): يُعلَّم بنوعه وأصله، ولا تُرسل رسائل «تم إكمال المهمة».
+  automatic?: { kind: string; originTaskId?: number | null };
 }): Promise<{ documented: boolean; createdProofId: number | null; reason?: string }> {
   const [task] = await db
     .select({
@@ -23,6 +25,7 @@ export async function documentTaskAutomatically(input: {
       submissionUrl: tasksTable.submissionUrl,
       status: tasksTable.status,
       deletedAt: tasksTable.deletedAt,
+      automaticKind: tasksTable.automaticKind,
     })
     .from(tasksTable)
     .where(eq(tasksTable.id, input.taskId))
@@ -49,6 +52,7 @@ export async function documentTaskAutomatically(input: {
       status: "completed",
       completedAt,
       submissionUrl,
+      ...(input.automatic ? { automaticKind: input.automatic.kind, ...(input.automatic.originTaskId ? { originTaskId: input.automatic.originTaskId } : {}) } : {}),
     }).where(eq(tasksTable.id, input.taskId));
   });
 
@@ -63,8 +67,10 @@ export async function documentTaskAutomatically(input: {
   });
 
   const notifyPayload = { id: input.taskId, title: task.title, memberId: task.memberId, submissionUrl, completedAt };
-  await notifyTaskCompleted(notifyPayload).catch(() => {});
-  await notifyTelegramTaskCompleted(notifyPayload).catch(() => {});
+  if (!input.automatic && !task.automaticKind) {
+    await notifyTaskCompleted(notifyPayload).catch(() => {});
+    await notifyTelegramTaskCompleted(notifyPayload).catch(() => {});
+  }
   await notifyDependentTasksReady(input.taskId).catch(() => {});
 
   return { documented: true, createdProofId };

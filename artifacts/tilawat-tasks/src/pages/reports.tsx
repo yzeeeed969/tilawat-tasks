@@ -241,8 +241,10 @@ export default function Reports() {
   const selectedReportMemberIdSet = useMemo(() => new Set(selectedReportMemberIds), [selectedReportMemberIds]);
   const reportTasks = useMemo(() => {
     if (!allTasks) return [];
-    if (selectedReportMemberIdSet.size === 0) return allTasks;
-    return allTasks.filter((task) =>
+    // الأعمال الآلية لا تُنسب لأحد ولا تدخل التقارير (الإصدار 95؛ مكان أرقامها يُقرَّر لاحقًا).
+    const manual = allTasks.filter((task) => !(task as { automaticKind?: string | null }).automaticKind);
+    if (selectedReportMemberIdSet.size === 0) return manual;
+    return manual.filter((task) =>
       taskAssignees(task).some((member) => selectedReportMemberIdSet.has(member.id))
     );
   }, [allTasks, selectedReportMemberIdSet]);

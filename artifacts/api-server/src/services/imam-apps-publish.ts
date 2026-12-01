@@ -10,6 +10,7 @@
 //    في تطبيق الحرمين (APP_ADMIN_EMAIL / APP_ADMIN_PASSWORD) — قرار المدير 2026-11-29: نفس البيانات في اللوحات الخمس.
 
 import { sql } from "drizzle-orm";
+import { kickAutomaticTasks } from "./automatic-tasks";
 import { db } from "@workspace/db";
 import { notifyTelegramAdminsGeneric } from "./telegram-notification-engine";
 
@@ -62,6 +63,12 @@ function ensureSchema() {
     })().catch((e) => { ready = null; throw e; });
   }
   return ready;
+}
+
+// رابط السجل في لوحة تطبيق الشيخ (شاهد المهمة الآلية).
+export function imamAppProofUrl(app: string, kind: "prayer" | "khutbah", remoteId: string): string {
+  const site = APPS[app as AppKey]?.site ?? "";
+  return `${site}/admin/${kind === "khutbah" ? "miscellanies" : "prayers"}/${remoteId}/edit`;
 }
 
 export function appForReciter(reciter: string): AppKey | null {
@@ -372,6 +379,7 @@ export async function runImamAppsPublish(): Promise<{ published: number }> {
         const r = await publishOne(row);
         await db.execute(sql`UPDATE imam_app_publish SET status = ${r.status}, reason = ${r.reason ?? null}, remote_id = ${r.remoteId ?? null}, updated_at = now() WHERE id = ${row.id}`);
         if (r.status === "published") published++;
+        if (r.remoteId) kickAutomaticTasks();
       } catch (e) {
         const reason = (e as Error).message.slice(0, 400);
         if (e instanceof AfterPostError) {
