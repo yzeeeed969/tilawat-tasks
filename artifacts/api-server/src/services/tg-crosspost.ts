@@ -107,6 +107,25 @@ export async function setTgCrosspostEnabled(enabled: boolean) {
 
 const handleOf = (url: unknown) => String(url ?? "").trim().match(/^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/([A-Za-z][A-Za-z0-9_]{3,})\/?$/i)?.[1]?.toLowerCase() ?? null;
 
+// قناة عامة ← صفحة فيسبوك مباشرة (بلا قارئ). الإصدار 99.
+async function fbPageForChannel(username: string | null): Promise<{ pageId: string; pageName: string } | { reason: string } | null> {
+  if (!username) return null;
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS tg_fb_channel_routes (username text PRIMARY KEY, fb_page_id text NOT NULL, created_at timestamp NOT NULL DEFAULT now())`);
+  await db.execute(sql`INSERT INTO tg_fb_channel_routes (username, fb_page_id) VALUES ('tasmim6017', '112084043986952') ON CONFLICT DO NOTHING`);
+  const [r] = rowsOf(await db.execute(sql`
+    SELECT r.fb_page_id, fp.name, fp.status FROM tg_fb_channel_routes r LEFT JOIN facebook_pages fp ON fp.fb_page_id = r.fb_page_id
+    WHERE r.username = ${username.replace(/^@/, "").toLowerCase()}`));
+  if (!r) return null;
+  if (!r.name) return { reason: "صفحة فيسبوك القناة غير موجودة في الصفحات المربوطة" };
+  if (r.status !== "connected") return { reason: `صفحة «${r.name}» غير متصلة — أعد «ربط فيسبوك»` };
+  return { pageId: String(r.fb_page_id), pageName: String(r.name) };
+}
+async function isGeneralXChannel(username: string | null): Promise<boolean> {
+  if (!username) return false;
+  const [r] = rowsOf(await db.execute(sql`SELECT 1 FROM x_accounts WHERE lower(tg_handle) = ${username.replace(/^@/, "").toLowerCase()} LIMIT 1`).catch(() => [] as any));
+  return Boolean(r);
+}
+
 // القناة ← القارئ. يُرجع السبب بالعربية إن تعذّر.
 export async function resolveReciterByHandle(username: string | null): Promise<{ ok: true; reciterId: number; reciterName: string } | { ok: false; reason: string }> {
   const handle = (username ?? "").replace(/^@/, "").toLowerCase();
@@ -208,33 +227,42 @@ export async function checkTgVideo(input: TgCheckInput): Promise<TgCheckResult> 
 
   // قناة عامة مربوطة بحساب تويتر عام (قناة التصاميم ← «تلاوات تطبيق الحرمين»): تويتر فقط، بلا فيسبوك.
   const channelRoute = xOn ? await xAccountForChannel(input.username) : null;
+  // قناة عامة (لا شيخ) لها صفحة فيسبوك مباشرة: قناة التصاميم ← صفحة «تطبيق تلاوات الحرمين» (قرار المدير 2026-12-01، الأفقي فقط).
+  const fbChannel = await fbPageForChannel(input.username);
+  const generalChannel = Boolean(channelRoute || fbChannel || (await isGeneralXChannel(input.username)));
+  const isDup = async (pageId: string) => {
+    if (!title) return false;
+    const [dup] = rowsOf(await db.execute(sql`
+      SELECT 1 FROM tg_fb_uploads WHERE fb_page_id = ${pageId} AND title = ${title.slice(0, 2000)} AND status IN ('uploaded','uploading')
+        AND NOT (chat_id = ${input.chatId} AND message_id = ${input.messageId}) AND created_at > now() - interval '3 days'
+        -- الإصدار 79: التكرار = نفس النص ونفس الملف (الحجم متطابق تقريبًا). الفريق ينشر أحيانًا مقطعين مختلفين بنفس النص، فكلاهما يُنشر.
+        AND file_size > 0 AND ${input.fileSize} > 0 AND abs(file_size - ${input.fileSize}) <= greatest(file_size, ${input.fileSize}) * 0.02
+      LIMIT 1`));
+    return Boolean(dup);
+  };
   // فيسبوك: أفقي فقط (قرار المدير) — مقاس فيديو يوتيوب، لا الشورت.
   let fb: { pageId: string; pageName: string; reciterName: string } | null = null;
   let fbReason = "";
-  if (channelRoute) fbReason = "قناة عامة — تويتر فقط";
-  else if (!s.enabled) fbReason = "فيسبوك معطّل";
+  if (!s.enabled) fbReason = "فيسبوك معطّل";
   else if (!horizontal) fbReason = `ليس فيديو أفقيًا (${input.width}×${input.height}) — الشورت لا يُرفع لفيسبوك`;
-  else {
+  else if (generalChannel) {
+    if (!fbChannel) fbReason = "قناة عامة — تويتر فقط";
+    else if ("reason" in fbChannel) fbReason = fbChannel.reason;
+    else if (await isDup(fbChannel.pageId)) fbReason = "نفس النص ونفس الملف نُشر في نفس الصفحة خلال 3 أيام — منع تكرار";
+    else fb = { pageId: fbChannel.pageId, pageName: fbChannel.pageName, reciterName: "" };
+  } else {
     const target = await resolveTarget(input.username);
     if (!target.ok) {
       fbReason = target.reason;
       await notifyTelegramAdminsGeneric({ title: "فيديو في تيليجرام لم يُنشر في فيسبوك", lines: [`القناة: ${input.chatTitle ?? input.chatId}`, `السبب: ${target.reason}`], alertKey: `tg_fb_map:${input.chatId}` }).catch(() => {});
-    } else {
-      const [dup] = title ? rowsOf(await db.execute(sql`
-        SELECT 1 FROM tg_fb_uploads WHERE fb_page_id = ${target.pageId} AND title = ${title.slice(0, 2000)} AND status IN ('uploaded','uploading')
-          AND NOT (chat_id = ${input.chatId} AND message_id = ${input.messageId}) AND created_at > now() - interval '3 days'
-          -- الإصدار 79: التكرار = نفس النص ونفس الملف (الحجم متطابق تقريبًا). الفريق ينشر أحيانًا مقطعين مختلفين بنفس النص، فكلاهما يُنشر.
-          AND file_size > 0 AND ${input.fileSize} > 0 AND abs(file_size - ${input.fileSize}) <= greatest(file_size, ${input.fileSize}) * 0.02
-        LIMIT 1`)) : [];
-      if (dup) fbReason = "نفس النص ونفس الملف نُشر في نفس الصفحة خلال 3 أيام — منع تكرار";
-      else fb = { pageId: target.pageId, pageName: target.pageName, reciterName: target.reciterName };
-    }
+    } else if (await isDup(target.pageId)) fbReason = "نفس النص ونفس الملف نُشر في نفس الصفحة خلال 3 أيام — منع تكرار";
+    else fb = { pageId: target.pageId, pageName: target.pageName, reciterName: target.reciterName };
   }
 
   // تويتر (الإصدار 97): أفقي وعمودي، في حساب الشيخ نفسه المربوط.
   let x: { pageId: number; username: string } | null = null;
   let xReason = "";
-  let reciterName: string | null = fb?.reciterName ?? null;
+  let reciterName: string | null = fb?.reciterName || null;
   if (!xOn) xReason = "تويتر معطّل";
   else if (channelRoute) x = channelRoute;
   else {

@@ -552,6 +552,12 @@ export function helpSectionForRoute(path: string, isAdmin: boolean): HelpSection
 // «ما الجديد؟» — أحدث أولًا. adminOnly: لا يظهر للأعضاء.
 export const WHATS_NEW: Array<{ version: number; date: string; items: Array<{ text: string; adminOnly?: boolean }> }> = [
   {
+    version: 99, date: "2026-12-01",
+    items: [
+      { text: "مقاطع قناة «تصاميم الحرمين» في تيليجرام: كل فيديو يُنشر آليًا في حساب تويتر «تلاوات تطبيق الحرمين»، والأفقي منها في صفحة فيسبوك «تطبيق تلاوات الحرمين» أيضًا.", adminOnly: true },
+    ],
+  },
+  {
     version: 98, date: "2026-12-01",
     items: [
       { text: "صفحة جديدة «النشر الآلي: فيسبوك وتويتر» (المراقبة والتوثيق التلقائي): حالة فيسبوك وتويتر، وربط حسابات تويتر، وآخر المقاطع وأين نُشر كل واحد.", adminOnly: true },
