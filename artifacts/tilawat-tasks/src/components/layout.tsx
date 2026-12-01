@@ -32,6 +32,7 @@ import { ScrollText, Building2,
   Upload,
   TrendingUp,
   Megaphone,
+  AtSign,
 } from "lucide-react";
 import { NotificationsPanel } from "@/components/notifications-panel";
 import { HelpButton } from "@/components/help-button";
@@ -117,16 +118,21 @@ function useOpenGroup(groups: NavGroup[], location: string) {
 
 function NavLinkRow({ item, location, onNavigate }: { item: NavItem; location: string; onNavigate?: () => void }) {
   const active = isActivePath(location, item.href);
+  const row = (
+    <div className={`flex items-center gap-3 px-3 py-2 rounded-md cursor-pointer transition-colors text-sm ${
+      active
+        ? "bg-sidebar-primary text-sidebar-primary-foreground"
+        : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+    }`}>
+      <item.icon className="h-[18px] w-[18px] shrink-0" />
+      <span className="font-medium truncate">{item.label}</span>
+    </div>
+  );
+  // صفحات يقدّمها الخادم مباشرة (مثل «حسابات تويتر») — رابط عادي لا تنقّل داخل التطبيق.
+  if (item.href.startsWith("/api/")) return <a href={item.href} onClick={onNavigate}>{row}</a>;
   return (
     <Link href={item.href} onClick={onNavigate}>
-      <div className={`flex items-center gap-3 px-3 py-2 rounded-md cursor-pointer transition-colors text-sm ${
-        active
-          ? "bg-sidebar-primary text-sidebar-primary-foreground"
-          : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-      }`}>
-        <item.icon className="h-[18px] w-[18px] shrink-0" />
-        <span className="font-medium truncate">{item.label}</span>
-      </div>
+      {row}
     </Link>
   );
 }
@@ -332,6 +338,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         { href: "/instagram-monitor", label: "مراقبة إنستقرام", icon: Camera, show: isAdmin },
         { href: "/crosspost-monitor", label: "رفع يوتيوب ← فيسبوك", icon: Upload, show: isAdmin },
         { href: "/publish-log", label: "سجل النشر", icon: ScrollText, show: isAdmin },
+        { href: "/api/x/manage", label: "حسابات تويتر", icon: AtSign, show: isAdmin },
       ].filter((item) => item.show),
     },
   ].filter((group) => group.items.length > 0);
