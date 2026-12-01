@@ -336,9 +336,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
         { href: "/youtube-performance", label: "أداء مقاطع يوتيوب", icon: TrendingUp, show: isAdmin },
         { href: "/telegram-monitor", label: "مراقبة تلقرام", icon: Send, show: isAdmin },
         { href: "/instagram-monitor", label: "مراقبة إنستقرام", icon: Camera, show: isAdmin },
-        { href: "/crosspost-monitor", label: "رفع يوتيوب ← فيسبوك", icon: Upload, show: isAdmin },
         { href: "/publish-log", label: "سجل النشر", icon: ScrollText, show: isAdmin },
-        { href: "/api/x/manage", label: "حسابات تويتر", icon: AtSign, show: isAdmin },
+        { href: "/auto-publish", label: "النشر الآلي: فيسبوك وتويتر", icon: AtSign, show: isAdmin },
       ].filter((item) => item.show),
     },
   ].filter((group) => group.items.length > 0);

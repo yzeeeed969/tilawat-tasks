@@ -27,7 +27,7 @@ import MuezzinSchedulePage from "@/pages/muezzin-schedule";
 import MuezzinSimulatorPage from "@/pages/muezzin-simulator";
 import TelegramMonitorPage from "@/pages/telegram-monitor";
 import InstagramMonitorPage from "@/pages/instagram-monitor";
-import CrosspostMonitorPage from "@/pages/crosspost-monitor";
+import AutoPublishPage from "@/pages/auto-publish";
 import Account from "@/pages/account";
 import Reminders from "@/pages/reminders";
 import Achievements from "@/pages/achievements";
@@ -208,9 +208,9 @@ function AppRouter() {
           <AppLayout><TelegramMonitorPage /></AppLayout>
         </ProtectedRoute>
       </Route>
-      <Route path="/crosspost-monitor">
+      <Route path="/auto-publish">
         <ProtectedRoute>
-          <AppLayout><CrosspostMonitorPage /></AppLayout>
+          <AppLayout><AutoPublishPage /></AppLayout>
         </ProtectedRoute>
       </Route>
       <Route path="/instagram-monitor">
