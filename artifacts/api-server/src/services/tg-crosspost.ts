@@ -9,6 +9,7 @@
 //  • لا تكرار: (القناة، رقم الرسالة) فريد، وكذلك نفس العنوان لنفس الصفحة خلال 3 أيام.
 
 import { sql } from "drizzle-orm";
+import { postXVideo, xAccountForReciter, xEnabled, xTextOf } from "./x-client";
 import { db } from "@workspace/db";
 import { ensureInstagramSchema } from "./instagram-schema";
 import { getFacebookConfig } from "./facebook-client";
@@ -75,6 +76,10 @@ export function ensureTgCrosspostSchema() {
       await db.execute(sql`ALTER TABLE tg_fb_settings ADD COLUMN IF NOT EXISTS recovery_chat_id text`);
       // ربط يدوي: قارئ ← صفحة فيسبوك، لمن ليس له حساب إنستقرام مربوط (مثل السديس) — الإصدار 82.
       await db.execute(sql`CREATE TABLE IF NOT EXISTS tg_fb_page_overrides (reciter_id integer PRIMARY KEY, fb_page_id text NOT NULL, created_at timestamp NOT NULL DEFAULT now())`);
+      // الإصدار 97: نفس المقطع إلى تويتر (أفقي وعمودي) — حالة مستقلة لكل منصة، فإعادة المحاولة لا تكرر الناجحة.
+      for (const col of ["x_page_id integer", "x_username text", "x_status text", "x_tweet_id text", "x_reason text", "fb_reason text"]) {
+        await db.execute(sql.raw(`ALTER TABLE tg_fb_uploads ADD COLUMN IF NOT EXISTS ${col}`));
+      }
       await db.execute(sql`ALTER TABLE tg_fb_settings ADD COLUMN IF NOT EXISTS pair_code text`);
       await db.execute(sql`ALTER TABLE tg_fb_settings ADD COLUMN IF NOT EXISTS pair_expires timestamp`);
       // الإصدار 84: محادثة «النشر في عدة صفحات» قد تختلف عن محادثة التقارير (مثلًا التقارير في مجموعة).
@@ -102,8 +107,8 @@ export async function setTgCrosspostEnabled(enabled: boolean) {
 
 const handleOf = (url: unknown) => String(url ?? "").trim().match(/^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/([A-Za-z][A-Za-z0-9_]{3,})\/?$/i)?.[1]?.toLowerCase() ?? null;
 
-// القناة ← القارئ ← صفحة فيسبوك. يُرجع السبب بالعربية إن تعذّر.
-export async function resolveTarget(username: string | null): Promise<{ ok: true; reciterId: number; reciterName: string; pageId: string; pageName: string } | { ok: false; reason: string }> {
+// القناة ← القارئ. يُرجع السبب بالعربية إن تعذّر.
+export async function resolveReciterByHandle(username: string | null): Promise<{ ok: true; reciterId: number; reciterName: string } | { ok: false; reason: string }> {
   const handle = (username ?? "").replace(/^@/, "").toLowerCase();
   if (!handle) return { ok: false, reason: "القناة بلا اسم مستخدم عام (@username) — لا يمكن ربطها بقارئ" };
   const pages = rowsOf(await db.execute(sql`
@@ -113,7 +118,14 @@ export async function resolveTarget(username: string | null): Promise<{ ok: true
   const reciters = [...new Map(pages.filter((p) => handleOf(p.page_url) === handle).map((p) => [Number(p.reciter_id), String(p.reciter_name)])).entries()];
   if (reciters.length === 0) return { ok: false, reason: `القناة @${handle} غير مسجّلة لقارئ في «المنصات والصفحات» (منصة تلقرام)` };
   if (reciters.length > 1) return { ok: false, reason: `القناة @${handle} مسجّلة لأكثر من قارئ — لا تخمين` };
-  const [reciterId, reciterName] = reciters[0];
+  return { ok: true, reciterId: reciters[0][0], reciterName: reciters[0][1] };
+}
+
+// القناة ← القارئ ← صفحة فيسبوك. يُرجع السبب بالعربية إن تعذّر.
+export async function resolveTarget(username: string | null): Promise<{ ok: true; reciterId: number; reciterName: string; pageId: string; pageName: string } | { ok: false; reason: string }> {
+  const rec = await resolveReciterByHandle(username);
+  if (!rec.ok) return rec;
+  const { reciterId, reciterName } = rec;
   await ensureInstagramSchema();
   await ensureTgCrosspostSchema();
   const [override] = rowsOf(await db.execute(sql`
@@ -182,6 +194,7 @@ export type TgCheckResult = { upload: true; uploadId: number; pageName: string }
 export async function checkTgVideo(input: TgCheckInput): Promise<TgCheckResult> {
   await registerChannel({ chatId: input.chatId, title: input.chatTitle, username: input.username });
   const s = await settings();
+  const xOn = await xEnabled().catch(() => false);
   const record = async (status: string, reason: string, extra: { pageId?: string; pageName?: string; reciterName?: string } = {}) => {
     await db.execute(sql`
       INSERT INTO tg_fb_uploads (chat_id, message_id, fb_page_id, fb_page_name, reciter_name, title, status, reason, width, height, duration, file_size)
@@ -189,68 +202,122 @@ export async function checkTgVideo(input: TgCheckInput): Promise<TgCheckResult> 
         ${status}, ${reason}, ${input.width}, ${input.height}, ${input.duration}, ${input.fileSize})
       ON CONFLICT (chat_id, message_id) DO NOTHING`);
   };
-  if (!s.enabled) return { upload: false, reason: "الرفع من تيليجرام معطّل (مفتاح التشغيل)" };
-  // أفقي فقط (قرار المدير): مقاس فيديو يوتيوب، لا الشورت.
-  if (!(input.width > 0 && input.height > 0 && input.width > input.height)) {
-    await record("skipped", `ليس فيديو أفقيًا (${input.width}×${input.height}) — الشورت لا يُرفع`);
-    return { upload: false, reason: "ليس فيديو أفقيًا" };
-  }
-  const target = await resolveTarget(input.username);
-  if (!target.ok) {
-    await record("skipped", target.reason);
-    await notifyTelegramAdminsGeneric({ title: "فيديو في تيليجرام لم يُنشر في فيسبوك", lines: [`القناة: ${input.chatTitle ?? input.chatId}`, `السبب: ${target.reason}`], alertKey: `tg_fb_map:${input.chatId}` }).catch(() => {});
-    return { upload: false, reason: target.reason };
-  }
+  if (!s.enabled && !xOn) return { upload: false, reason: "الرفع من تيليجرام معطّل (مفتاح التشغيل)" };
+  const horizontal = input.width > 0 && input.height > 0 && input.width > input.height;
   const title = input.caption.trim();
-  if (title) {
-    const [dup] = rowsOf(await db.execute(sql`
-      SELECT 1 FROM tg_fb_uploads WHERE fb_page_id = ${target.pageId} AND title = ${title.slice(0, 2000)} AND status IN ('uploaded','uploading')
-        AND NOT (chat_id = ${input.chatId} AND message_id = ${input.messageId}) AND created_at > now() - interval '3 days'
-        -- الإصدار 79: التكرار = نفس النص ونفس الملف (الحجم متطابق تقريبًا). الفريق ينشر أحيانًا مقطعين مختلفين بنفس النص، فكلاهما يُنشر.
-        AND file_size > 0 AND ${input.fileSize} > 0 AND abs(file_size - ${input.fileSize}) <= greatest(file_size, ${input.fileSize}) * 0.02
-      LIMIT 1`));
-    if (dup) {
-      await record("skipped", "نفس النص ونفس الملف نُشر في نفس الصفحة خلال 3 أيام — منع تكرار", { pageId: target.pageId, pageName: target.pageName, reciterName: target.reciterName });
-      return { upload: false, reason: "مكرر بالعنوان" };
+
+  // فيسبوك: أفقي فقط (قرار المدير) — مقاس فيديو يوتيوب، لا الشورت.
+  let fb: { pageId: string; pageName: string; reciterName: string } | null = null;
+  let fbReason = "";
+  if (!s.enabled) fbReason = "فيسبوك معطّل";
+  else if (!horizontal) fbReason = `ليس فيديو أفقيًا (${input.width}×${input.height}) — الشورت لا يُرفع لفيسبوك`;
+  else {
+    const target = await resolveTarget(input.username);
+    if (!target.ok) {
+      fbReason = target.reason;
+      await notifyTelegramAdminsGeneric({ title: "فيديو في تيليجرام لم يُنشر في فيسبوك", lines: [`القناة: ${input.chatTitle ?? input.chatId}`, `السبب: ${target.reason}`], alertKey: `tg_fb_map:${input.chatId}` }).catch(() => {});
+    } else {
+      const [dup] = title ? rowsOf(await db.execute(sql`
+        SELECT 1 FROM tg_fb_uploads WHERE fb_page_id = ${target.pageId} AND title = ${title.slice(0, 2000)} AND status IN ('uploaded','uploading')
+          AND NOT (chat_id = ${input.chatId} AND message_id = ${input.messageId}) AND created_at > now() - interval '3 days'
+          -- الإصدار 79: التكرار = نفس النص ونفس الملف (الحجم متطابق تقريبًا). الفريق ينشر أحيانًا مقطعين مختلفين بنفس النص، فكلاهما يُنشر.
+          AND file_size > 0 AND ${input.fileSize} > 0 AND abs(file_size - ${input.fileSize}) <= greatest(file_size, ${input.fileSize}) * 0.02
+        LIMIT 1`)) : [];
+      if (dup) fbReason = "نفس النص ونفس الملف نُشر في نفس الصفحة خلال 3 أيام — منع تكرار";
+      else fb = { pageId: target.pageId, pageName: target.pageName, reciterName: target.reciterName };
     }
   }
+
+  // تويتر (الإصدار 97): أفقي وعمودي، في حساب الشيخ نفسه المربوط.
+  let x: { pageId: number; username: string } | null = null;
+  let xReason = "";
+  let reciterName: string | null = fb?.reciterName ?? null;
+  if (!xOn) xReason = "تويتر معطّل";
+  else {
+    const rec = await resolveReciterByHandle(input.username);
+    if (!rec.ok) xReason = rec.reason;
+    else {
+      reciterName = rec.reciterName;
+      const acc = await xAccountForReciter(rec.reciterId);
+      if ("reason" in acc) xReason = acc.reason;
+      else x = acc;
+    }
+  }
+
+  if (!fb && !x) {
+    await record("skipped", [fbReason && `فيسبوك: ${fbReason}`, xOn && xReason ? `تويتر: ${xReason}` : ""].filter(Boolean).join(" — ") || "لا وجهة", { reciterName: reciterName ?? undefined });
+    return { upload: false, reason: [fbReason, xOn ? xReason : ""].filter(Boolean).join(" / ") || "لا وجهة" };
+  }
   const [claimed] = rowsOf(await db.execute(sql`
-    INSERT INTO tg_fb_uploads (chat_id, message_id, fb_page_id, fb_page_name, reciter_name, title, status, width, height, duration, file_size, file_id)
-    VALUES (${input.chatId}, ${input.messageId}, ${target.pageId}, ${target.pageName}, ${target.reciterName}, ${title.slice(0, 2000)}, 'uploading',
-      ${input.width}, ${input.height}, ${input.duration}, ${input.fileSize}, ${input.fileId ?? null})
+    INSERT INTO tg_fb_uploads (chat_id, message_id, fb_page_id, fb_page_name, reciter_name, title, status, width, height, duration, file_size, file_id, x_page_id, x_username, x_status, fb_reason, x_reason)
+    VALUES (${input.chatId}, ${input.messageId}, ${fb?.pageId ?? null}, ${fb?.pageName ?? null}, ${reciterName}, ${title.slice(0, 2000)}, 'uploading',
+      ${input.width}, ${input.height}, ${input.duration}, ${input.fileSize}, ${input.fileId ?? null}, ${x?.pageId ?? null}, ${x?.username ?? null}, ${x ? "pending" : null},
+      ${fb ? null : fbReason || null}, ${x ? null : xReason || null})
     ON CONFLICT (chat_id, message_id) DO UPDATE SET status = 'uploading', attempts = tg_fb_uploads.attempts + 1, started_at = now(), reason = NULL,
       title = EXCLUDED.title, file_id = coalesce(EXCLUDED.file_id, tg_fb_uploads.file_id), retry_requested = false
     WHERE (tg_fb_uploads.status = 'failed' AND (tg_fb_uploads.attempts < ${MAX_ATTEMPTS} OR tg_fb_uploads.retry_requested))
       OR (tg_fb_uploads.status = 'uploading' AND tg_fb_uploads.started_at < now() - make_interval(mins => ${STALE_MINUTES}))
     RETURNING id`));
   if (!claimed) return { upload: false, reason: "سبق التعامل مع هذا المنشور" };
-  return { upload: true, uploadId: Number(claimed.id), pageName: target.pageName };
+  const pageName = [fb ? fb.pageName : null, x ? `تويتر @${x.username}` : null].filter(Boolean).join(" + ");
+  return { upload: true, uploadId: Number(claimed.id), pageName };
 }
 
-export async function performTgUpload(uploadId: number, filePath: string, fileSize: number): Promise<{ ok: boolean; message?: string; fbVideoId?: string }> {
+export async function performTgUpload(uploadId: number, filePath: string, fileSize: number): Promise<{ ok: boolean; message?: string; fbVideoId?: string; tweetUrl?: string; summary?: string[] }> {
   await ensureTgCrosspostSchema();
-  const [row] = rowsOf(await db.execute(sql`SELECT id, fb_page_id, fb_page_name, title, status, chat_id, message_id FROM tg_fb_uploads WHERE id = ${uploadId}`));
+  const [row] = rowsOf(await db.execute(sql`SELECT * FROM tg_fb_uploads WHERE id = ${uploadId}`));
   if (!row || row.status !== "uploading") return { ok: false, message: "طلب رفع غير صالح أو منتهٍ" };
-  const fail = async (message: string) => {
+  const fail = async (message: string, summary: string[] = []) => {
     await db.execute(sql`UPDATE tg_fb_uploads SET status = 'failed', reason = ${message}, file_size = ${fileSize} WHERE id = ${uploadId}`);
     const [r] = rowsOf(await db.execute(sql`SELECT attempts FROM tg_fb_uploads WHERE id = ${uploadId}`));
     if (Number(r?.attempts ?? 0) >= MAX_ATTEMPTS) {
-      await notifyTelegramAdminsGeneric({ title: "فشل نشر فيديو تيليجرام في فيسبوك", lines: [`الصفحة: ${row.fb_page_name}`, `العنوان: ${String(row.title ?? "").slice(0, 120)}`, `السبب: ${message}`], alertKey: `tg_fb_fail:${uploadId}` }).catch(() => {});
+      await notifyTelegramAdminsGeneric({ title: "فشل نشر فيديو تيليجرام", lines: [`الوجهة: ${[row.fb_page_name, row.x_username ? `تويتر @${row.x_username}` : null].filter(Boolean).join(" + ")}`, `العنوان: ${String(row.title ?? "").slice(0, 120)}`, `السبب: ${message}`], alertKey: `tg_fb_fail:${uploadId}` }).catch(() => {});
     }
-    return { ok: false, message };
+    return { ok: false, message, summary };
   };
   if (fileSize < 1024) return fail("لم يصل ملف الفيديو");
-  const config = getFacebookConfig();
-  if (!config) return fail("متغيرات فيسبوك غير مضبوطة على الخادم");
-  const [page] = rowsOf(await db.execute(sql`SELECT access_token_encrypted, status FROM facebook_pages WHERE fb_page_id = ${row.fb_page_id}`));
-  const token = decryptToken(page?.access_token_encrypted, config.appSecret);
-  if (!token || page?.status !== "connected") return fail("رمز صفحة فيسبوك غير متاح — أعد «ربط فيسبوك»");
   const caption = String(row.title ?? "").trim();
-  const title = facebookTitleOf(caption) || String(row.fb_page_name ?? "");
-  const result = await uploadFacebookVideo({ pageId: String(row.fb_page_id), token, filePath, fileSize, title, description: caption || title, published: true });
-  if (!result.ok) return fail(`[${result.stage}] ${result.message}${result.metaError ? ` — ${JSON.stringify(result.metaError)}` : ""}`);
-  await db.execute(sql`UPDATE tg_fb_uploads SET status = 'uploaded', fb_video_id = ${result.videoId}, uploaded_at = now(), reason = NULL, file_size = ${fileSize} WHERE id = ${uploadId}`);
-  return { ok: true, fbVideoId: result.videoId };
+  const summary: string[] = [];
+  const errors: string[] = [];
+  let fbVideoId: string | undefined = row.fb_video_id ? String(row.fb_video_id) : undefined;
+
+  // فيسبوك (إن لم يُنشر في محاولة سابقة).
+  if (row.fb_page_id && !fbVideoId) {
+    const config = getFacebookConfig();
+    const [page] = config ? rowsOf(await db.execute(sql`SELECT access_token_encrypted, status FROM facebook_pages WHERE fb_page_id = ${row.fb_page_id}`)) : [];
+    const token = config ? decryptToken(page?.access_token_encrypted, config.appSecret) : null;
+    if (!config) errors.push("فيسبوك: متغيرات فيسبوك غير مضبوطة على الخادم");
+    else if (!token || page?.status !== "connected") errors.push("فيسبوك: رمز الصفحة غير متاح — أعد «ربط فيسبوك»");
+    else {
+      const title = facebookTitleOf(caption) || String(row.fb_page_name ?? "");
+      const result = await uploadFacebookVideo({ pageId: String(row.fb_page_id), token, filePath, fileSize, title, description: caption || title, published: true });
+      if (!result.ok) errors.push(`فيسبوك: [${result.stage}] ${result.message}${result.metaError ? ` — ${JSON.stringify(result.metaError)}` : ""}`);
+      else {
+        fbVideoId = result.videoId;
+        await db.execute(sql`UPDATE tg_fb_uploads SET fb_video_id = ${result.videoId} WHERE id = ${uploadId}`);
+      }
+    }
+  }
+  if (row.fb_page_id && fbVideoId) summary.push(`فيسبوك (${row.fb_page_name}): https://www.facebook.com/${fbVideoId}`);
+
+  // تويتر (الإصدار 97).
+  let tweetUrl: string | undefined = row.x_tweet_id ? `https://x.com/${row.x_username}/status/${row.x_tweet_id}` : undefined;
+  if (row.x_page_id && !row.x_tweet_id) {
+    try {
+      const r = await postXVideo({ pageId: Number(row.x_page_id), filePath, fileSize, text: xTextOf(caption) });
+      tweetUrl = `https://x.com/${r.username ?? row.x_username}/status/${r.tweetId}`;
+      await db.execute(sql`UPDATE tg_fb_uploads SET x_status = 'posted', x_tweet_id = ${r.tweetId}, x_reason = NULL WHERE id = ${uploadId}`);
+    } catch (e) {
+      const msg = (e as Error).message;
+      errors.push(`تويتر: ${msg}`);
+      await db.execute(sql`UPDATE tg_fb_uploads SET x_status = 'failed', x_reason = ${msg.slice(0, 500)} WHERE id = ${uploadId}`);
+    }
+  }
+  if (tweetUrl) summary.push(`تويتر: ${tweetUrl}`);
+
+  if (errors.length) return fail(errors.join(" | "), summary);
+  await db.execute(sql`UPDATE tg_fb_uploads SET status = 'uploaded', uploaded_at = now(), reason = NULL, file_size = ${fileSize} WHERE id = ${uploadId}`);
+  return { ok: true, fbVideoId, tweetUrl, summary };
 }
 
 export async function setPageOverride(reciterId: number, fbPageId: string) {

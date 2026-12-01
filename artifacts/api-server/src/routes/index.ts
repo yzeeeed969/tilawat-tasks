@@ -23,6 +23,7 @@ import youtubeRouter from "./youtube";
 import instagramRouter, { instagramOauthRouter } from "./instagram";
 import showcaseRouter, { showcasePublicRouter } from "./showcase";
 import crosspostRouter, { crosspostMachineRouter } from "./crosspost";
+import xRouter, { xOauthRouter } from "./x";
 import fridayPublishRouter, { fridayMachineRouter } from "./friday-publish";
 import { requireAuth } from "../middlewares/auth";
 
@@ -39,6 +40,8 @@ router.use(instagramOauthRouter);
 router.use(showcasePublicRouter);
 // جهاز تنزيل الرفع التلقائي يوتيوب ← فيسبوك — محمي بمفتاح سري (CROSSPOST_API_KEY)، لا بالجلسة.
 router.use(crosspostMachineRouter);
+// عودة المتصفح من موافقة تويتر — محمية برمز state لمرة واحدة.
+router.use(xOauthRouter);
 // أجهزة تسجيل الحرمين: نشر الجمعة آليًا في التطبيق — محمي بمفتاح سري (FRIDAY_PUBLISH_KEY).
 router.use(fridayMachineRouter);
 // ردود واتساب الرسمية (جدول المؤذنين) — محمية بتوقيع ميتا، لا بالجلسة.
@@ -56,6 +59,7 @@ router.use(telegramMonitorRouter);
 router.use(instagramRouter);
 router.use(showcaseRouter);
 router.use(crosspostRouter);
+router.use(xRouter);
 router.use(fridayPublishRouter);
 router.use(commentsRouter);
 router.use(statsRouter);

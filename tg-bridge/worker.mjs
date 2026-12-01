@@ -135,7 +135,7 @@ async function handleVideo(post) {
     reportTo = check.recoveryChatId ?? reportTo;
     if (!check.upload) {
       log(`لا رفع (${post.chat.title} #${post.message_id}):`, check.reason);
-      if (!/سبق التعامل|معطّل/.test(String(check.reason))) await report(reportTo, [...head("⚪", "لم يُرفع لفيسبوك"), `السبب: ${check.reason}`, tgLink]);
+      if (!/سبق التعامل|معطّل/.test(String(check.reason))) await report(reportTo, [...head("⚪", "لم يُنشر"), `السبب: ${check.reason}`, tgLink]);
       return;
     }
     let filePath = null;
@@ -150,8 +150,10 @@ async function handleVideo(post) {
       });
       const body = await res.json().catch(() => ({}));
       if (body.ok) {
-        log("✅ نُشر في فيسبوك:", body.fbVideoId);
-        await report(reportTo, [...head("✅", "نُشر في فيسبوك"), `الصفحة: ${check.pageName}`, body.fbVideoId ? `فيسبوك: https://www.facebook.com/${body.fbVideoId}` : "", tgLink ? `تيليجرام: ${tgLink}` : ""]);
+        log("✅ نُشر:", body.fbVideoId ?? "", body.tweetUrl ?? "");
+        // الإصدار 97: الخادم يرسل سطور النتيجة (فيسبوك و/أو تويتر).
+        const lines = Array.isArray(body.summary) && body.summary.length ? body.summary : [body.fbVideoId ? `فيسبوك: https://www.facebook.com/${body.fbVideoId}` : ""];
+        await report(reportTo, [...head("✅", "نُشر"), `الوجهة: ${check.pageName}`, ...lines, tgLink ? `تيليجرام: ${tgLink}` : ""]);
         return;
       }
       lastError = String(body.message ?? res.status);
@@ -164,7 +166,7 @@ async function handleVideo(post) {
     }
     await sleep(60_000);
   }
-  await report(reportTo, [...head("❌", "فشل رفعه لفيسبوك بعد 3 محاولات"), `السبب: ${lastError.slice(0, 300)}`, tgLink, "يمكن إعادة رفعه دون إعادة نشره في القناة — أخبر Claude."]);
+  await report(reportTo, [...head("❌", "فشل نشره بعد 3 محاولات"), `السبب: ${lastError.slice(0, 300)}`, tgLink, "يمكن إعادة رفعه دون إعادة نشره في القناة — أخبر Claude."]);
 }
 
 // إعادة المحاولة التي يطلبها المدير (الإصدار 77): كل 5 دقائق.
