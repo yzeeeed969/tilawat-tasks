@@ -284,3 +284,21 @@ export async function xAccountForChannel(username: string | null): Promise<{ pag
   const [a] = rowsOf(await db.execute(sql`SELECT page_id, username FROM x_accounts WHERE lower(tg_handle) = ${username.replace(/^@/, "").toLowerCase()} AND status = 'connected' LIMIT 1`));
   return a ? { pageId: Number(a.page_id), username: String(a.username) } : null;
 }
+
+// تعديل تغريدة نشرها النظام (خلال 30 دقيقة، حتى 5 مرات) مع إبقاء الوسائط نفسها.
+export async function editXPost(input: { pageId: number; tweetId: string; text: string }): Promise<{ newId: string; mediaIds: string[] }> {
+  const token = await accessTokenFor(input.pageId);
+  const cur = await xFetch(token, `/2/tweets/${input.tweetId}?tweet.fields=edit_controls,attachments&expansions=attachments.media_keys`);
+  const keys: string[] = cur?.data?.attachments?.media_keys ?? [];
+  const mediaIds = keys.map((k) => String(k).split("_").pop()!).filter(Boolean);
+  const body: any = { text: input.text, edit_options: { previous_post_id: input.tweetId } };
+  if (mediaIds.length) body.media = { media_ids: mediaIds };
+  const res = await xFetch(token, "/2/tweets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const newId = String(res?.data?.id ?? "");
+  if (!newId) throw new Error("لم يُرجع تويتر رقم التعديل");
+  return { newId, mediaIds };
+}
+export async function getXPost(pageId: number, tweetId: string) {
+  const token = await accessTokenFor(pageId);
+  return xFetch(token, `/2/tweets/${tweetId}?tweet.fields=edit_controls,attachments,edit_history_tweet_ids&expansions=attachments.media_keys&media.fields=type`);
+}

@@ -1,6 +1,9 @@
 import { Router } from "express";
 import { requireAdmin } from "../middlewares/auth";
-import { finishXConnect, getXConfig, listXAccounts, setXEnabled, startXConnect, xEnabled } from "../services/x-client";
+import { sql } from "drizzle-orm";
+import { db } from "@workspace/db";
+import { editXPost, finishXConnect, getXConfig, getXPost, listXAccounts, setXEnabled, startXConnect, xEnabled, xTextOf } from "../services/x-client";
+const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : r?.rows ?? []);
 
 // ربط حسابات تويتر (الإصدار 97).
 // عودة المتصفح من موافقة تويتر — محمية برمز state لمرة واحدة (لا بالجلسة).
@@ -50,6 +53,23 @@ router.post("/x/enabled", async (req, res) => {
   await setXEnabled(v === "1" || v === "true");
   if (req.is("application/json")) { res.json({ ok: true, enabled: v === "1" || v === "true" }); return; }
   res.redirect("/auto-publish");
+});
+
+// تعديل تغريدة آلية (المدير): { uploadId, text } — نفس الفيديو، نص جديد.
+router.post("/x/edit", async (req, res) => {
+  try {
+    const uploadId = Number(req.body?.uploadId);
+    const text = String(req.body?.text ?? "").trim();
+    if (!uploadId || !text) { res.status(400).json({ message: "uploadId و text مطلوبان" }); return; }
+    const [row] = rowsOf(await db.execute(sql`SELECT x_page_id, x_tweet_id FROM tg_fb_uploads WHERE id = ${uploadId}`));
+    if (!row?.x_tweet_id) { res.status(404).json({ message: "لا تغريدة لهذا المقطع" }); return; }
+    const r = await editXPost({ pageId: Number(row.x_page_id), tweetId: String(row.x_tweet_id), text: xTextOf(text) });
+    await db.execute(sql`UPDATE tg_fb_uploads SET x_tweet_id = ${r.newId}, title = ${text} WHERE id = ${uploadId}`);
+    res.json({ ok: true, ...r });
+  } catch (e) { res.status(500).json({ message: (e as Error).message }); }
+});
+router.get("/x/post", async (req, res) => {
+  try { res.json(await getXPost(Number(req.query.pageId), String(req.query.tweetId))); } catch (e) { res.status(500).json({ message: (e as Error).message }); }
 });
 
 router.get("/x/accounts", async (_req, res) => {
