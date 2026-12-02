@@ -419,7 +419,7 @@ export async function getScheduleSetup() {
     })
     .from(weeklyScheduleBatchesTable)
     .orderBy(desc(weeklyScheduleBatchesTable.id))
-    .limit(10);
+    .limit(30);
   return {
     settings: await getScheduleSettings(),
     defaultWeekStart: defaultWeekStart(),
