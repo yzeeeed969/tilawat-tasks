@@ -424,6 +424,22 @@ export default function WeeklySchedulePage() {
                 })}
               </div>
 
+              {fridays.length > 0 && (
+                <div className="rounded-md border">
+                  <div className="border-b bg-muted/30 px-3 py-1.5 text-xs font-semibold">آخر الجُمَع المُنشأة</div>
+                  <div className="divide-y text-xs">
+                    {fridays.slice(0, 5).map((f) => (
+                      <div key={f.date} className={cn("flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-3 py-1.5", f.date === friday && "bg-sky-50/70")}>
+                        <span className="font-medium">{fridayText(f.date)}</span>
+                        <span className="text-muted-foreground">
+                          {f.assignments.map((a) => `${a.mosque === "haram" ? "الحرم" : "النبوي"}: ${a.reciterName ?? "—"}`).join(" · ")} · {f.createdTasks} مهمة
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-end gap-3">
                 {!fridayReady && <span className="text-xs text-muted-foreground">اختر إمام الحرم أو النبوي أو كليهما.</span>}
                 {previewEnabled ? (
@@ -473,7 +489,7 @@ export default function WeeklySchedulePage() {
           )}
         </div>
 
-        {/* العمود الجانبي: آخر الأسابيع ثم آخر الجُمَع */}
+        {/* العمود الجانبي: آخر الأسابيع */}
         <div className="space-y-4">
         <Card>
           <CardHeader className="pb-2">
@@ -481,7 +497,7 @@ export default function WeeklySchedulePage() {
           </CardHeader>
           <CardContent className="space-y-2">
             {weeks.length === 0 && <p className="text-sm text-muted-foreground">لم يُنشأ أي أسبوع بعد.</p>}
-            {weeks.map((batch) => (
+            {weeks.slice(0, 6).map((batch) => (
               <div key={batch.weekStart} className={cn("rounded-md border p-2.5 text-sm", batch.weekStart === weekStart && "border-sky-300 bg-sky-50/60")}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">{weekRangeText(batch.weekStart)}</span>
@@ -507,27 +523,6 @@ export default function WeeklySchedulePage() {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-base"><History className="h-4 w-4 text-sidebar-primary" />آخر الجُمَع المُنشأة</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {fridays.length === 0 && <p className="text-sm text-muted-foreground">لم تُنشأ أي جمعة بعد.</p>}
-            {fridays.map((f) => (
-              <div key={f.date} className={cn("rounded-md border p-2.5 text-sm", f.date === friday && "border-sky-300 bg-sky-50/60")}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium">{fridayText(f.date)}</span>
-                  <Badge variant="secondary" className="shrink-0">{f.createdTasks} مهمة</Badge>
-                </div>
-                <ul className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
-                  {f.assignments.map((a) => (
-                    <li key={a.mosque} className="truncate">{a.mosque === "haram" ? "🕋 الحرم" : "🕌 النبوي"}: <span className="text-foreground">{a.reciterName ?? "—"}</span></li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
         </div>
       </div>
     </div>
