@@ -56,6 +56,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 
 function addDays(key: string, days: number) {
   const d = new Date(`${key}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return key; // تاريخ فارغ أو غير صالح (قبل التحميل أو عند مسح الخانة)
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
