@@ -2,9 +2,13 @@ import { Router } from "express";
 import { db, membersTable, platformsTable, platformPagesTable, recitersTable, pageMembersTable } from "@workspace/db";
 import { eq, inArray, sql } from "drizzle-orm";
 import { ensureReciterSubstitutionSchema } from "../services/reciter-substitution-schema";
+import { requireAdmin, requireEditorOrAbove } from "../middlewares/auth";
 import { CreatePlatformBody, DeletePlatformParams, UpdatePlatformParams, UpdatePlatformBody, CreatePlatformPageBody, CreatePlatformPageParams } from "@workspace/api-zod";
 
 const router = Router();
+// الحذف للمدير فقط، والإضافة والتعديل للمحرر فما فوق (الإصدار 101) — القراءة لكل مستخدم مسجّل.
+router.use(["/platforms", "/platforms-overview"], (req, res, next) =>
+  req.method === "GET" ? next() : req.method === "DELETE" ? requireAdmin(req, res, next) : requireEditorOrAbove(req, res, next));
 let platformsSchemaEnsured = false;
 let platformsSchemaEnsurePromise: Promise<void> | null = null;
 
@@ -96,8 +100,41 @@ router.put("/platforms/:id", async (req, res) => {
 router.delete("/platforms/:id", async (req, res) => {
   await ensurePlatformsSchema();
   const { id } = DeletePlatformParams.parse({ id: Number(req.params.id) });
+  // حذف المنصة يحذف مهامها نهائيًا (cascade) ⇐ يُرفض ما دامت لها مهام أو صفحات (الإصدار 101).
+  const [{ n }] = (await db.execute(sql`SELECT (SELECT count(*) FROM tasks WHERE platform_id = ${id})::int + (SELECT count(*) FROM platform_pages WHERE platform_id = ${id})::int AS n`) as any).rows ?? [{ n: 0 }];
+  if (Number(n) > 0) { res.status(409).json({ error: "لا تُحذف منصة لها مهام أو صفحات — حذفها يحذف كل مهامها نهائيًا" }); return; }
   await db.delete(platformsTable).where(eq(platformsTable.id, id));
   res.status(204).end();
+});
+
+// نظرة شاملة للصفحات (الإصدار 101): الشيخ، المسؤولون، عدد المهام، والأنظمة الآلية المعتمدة على الصفحة.
+router.get("/platforms-overview", async (_req, res) => {
+  const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : r?.rows ?? []);
+  const pages = rowsOf(await db.execute(sql`
+    SELECT pp.id, pp.platform_id, pp.name, pp.reciter_id, r.name AS reciter_name, pp.page_url, p.name AS platform_name,
+      COALESCE((SELECT json_agg(json_build_object('id', m.id, 'name', m.name) ORDER BY m.name) FROM page_members pm JOIN members m ON m.id = pm.member_id WHERE pm.page_id = pp.id), '[]') AS members,
+      (SELECT count(*) FROM tasks t WHERE t.page_id = pp.id AND t.deleted_at IS NULL)::int AS task_count
+    FROM platform_pages pp JOIN platforms p ON p.id = pp.platform_id LEFT JOIN reciters r ON r.id = pp.reciter_id
+    ORDER BY pp.platform_id, pp.id`));
+  const xPages = new Set(rowsOf(await db.execute(sql`SELECT page_id FROM x_accounts WHERE status = 'connected'`).catch(() => [] as any)).map((r) => Number(r.page_id)));
+  const channels = rowsOf(await db.execute(sql`SELECT lower(username) AS u, title, kind, telegram_platform_id FROM telegram_channels WHERE enabled = true`).catch(() => [] as any));
+  const tgPlatform = channels.find((c) => c.telegram_platform_id != null)?.telegram_platform_id;
+  const handle = (url: unknown) => String(url ?? "").toLowerCase().match(/(?:t|telegram)\.me\/([a-z0-9_]+)/)?.[1] ?? null;
+  res.json(pages.map((p) => {
+    const automations: string[] = [];
+    if (xPages.has(Number(p.id))) automations.push("النشر الآلي في تويتر");
+    if (tgPlatform != null && Number(p.platform_id) === Number(tgPlatform)) {
+      const ch = channels.find((c) => c.u === handle(p.page_url));
+      if (ch) automations.push(`مراقبة قناة «${ch.title ?? ch.u}»`);
+      else if (p.reciter_id) automations.push("نسخ التلاوات والتصاميم إلى قناة الشيخ");
+    }
+    if (/يوتيوب/.test(String(p.platform_name))) automations.push("رسائل «من نشره؟» في يوتيوب");
+    if (String(p.platform_name).trim() === "تطبيق تلاوات الحرمين") automations.push("رسائل «من نشره؟» في التطبيق");
+    return {
+      id: Number(p.id), platformId: Number(p.platform_id), name: p.name, reciterId: p.reciter_id == null ? null : Number(p.reciter_id), reciterName: p.reciter_name ?? null,
+      pageUrl: p.page_url ?? null, members: p.members ?? [], taskCount: Number(p.task_count ?? 0), automations,
+    };
+  }));
 });
 
 router.get("/platforms/:platformId/pages", async (req, res) => {
