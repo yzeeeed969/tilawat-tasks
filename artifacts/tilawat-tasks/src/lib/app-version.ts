@@ -1,4 +1,4 @@
 // رقم إصدار الموقع — يُحدَّث يدويًا مع كل تحديث للتأكد من وصول التغيير إلى المتصفح.
 // عند كل تحديث جديد: زد الرقم بمقدار 1، وحدّث التاريخ والوقت أدناه.
-export const APP_VERSION = 101;
-export const APP_VERSION_DATE = "2026-12-02 13:30";
+export const APP_VERSION = 102;
+export const APP_VERSION_DATE = "2026-12-02 14:15";
