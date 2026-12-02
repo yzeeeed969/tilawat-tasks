@@ -6,7 +6,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { requireAdmin } from "../middlewares/auth";
 import { ensureCrosspostSchema } from "../services/crosspost-schema";
-import { setPageOverride, recoveryChatId, createPairCode, handlePrivateMessage, retryFailed, pendingTgRetries, requestTgRetry, bridgeHeartbeat, reciterTelegramHandles, checkTgVideo, ensureTgCrosspostSchema, performTgUpload, registerChannel, setTgCrosspostEnabled, tgCrosspostOverview } from "../services/tg-crosspost";
+import { setPageOverride, recoveryChatId, createPairCode, handlePrivateMessage, retryFailed, pendingTgRetries, requestTgRetry, bridgeHeartbeat, reciterTelegramHandles, checkTgVideo, ensureTgCrosspostSchema, performTgUpload, registerChannel, setTgCrosspostEnabled, tgCrosspostOverview, editTgFacebookVideo } from "../services/tg-crosspost";
 import { imamAppsCheck, imamAppsOverview, setImamAppsEnabled, runImamAppsPublish } from "../services/imam-apps-publish";
 import { fbPostsLog, pollFacebookPages } from "../services/fb-monitor";
 import { fbFeedTest, broadcastChatsList, ackOutbox, redoFirstDay, setTrackChats, outboxLog, broadcastsOverview, buildDailyReport, uploadVideoRef, pageToken, rawVideoMetrics, renameTrack, startTracking, takeOutbox, testBroadcastViews } from "../services/tg-views";
@@ -208,6 +208,10 @@ router.post("/crosspost/tg/page-override", async (req, res) => {
 });
 router.post("/crosspost/tg/pair", async (req, res) => {
   res.json(await createPairCode(req.body?.kind === "broadcast" ? "broadcast" : "recovery"));
+});
+router.post("/crosspost/tg/fb-edit", async (req, res) => {
+  const r = await editTgFacebookVideo(Number(req.body?.uploadId), String(req.body?.text ?? "")).catch((e) => ({ ok: false, message: (e as Error).message }));
+  res.status(r.ok ? 200 : 400).json(r);
 });
 router.post("/crosspost/tg/retry/:id", async (req, res) => {
   res.json(await requestTgRetry(Number(req.params.id)));

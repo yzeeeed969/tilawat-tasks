@@ -424,3 +424,21 @@ export async function tgCrosspostOverview() {
   const uploads = rowsOf(await db.execute(sql`SELECT id, chat_id, message_id, fb_page_id, fb_page_name, reciter_name, title, status, reason, fb_video_id, fb_reason, x_username, x_status, x_tweet_id, x_reason, attempts, file_size, width, height, created_at, uploaded_at FROM tg_fb_uploads ORDER BY id DESC LIMIT 40`));
   return { enabled: s.enabled, enabledAt: s.enabledAt, lastBridgeAt: s.lastBridgeAt, channels: mapped, uploads };
 }
+
+// تعديل عنوان ووصف فيديو فيسبوك نشره النظام (المدير): نص منشور تيليجرام الجديد.
+export async function editTgFacebookVideo(uploadId: number, text: string): Promise<{ ok: boolean; message?: string; fbVideoId?: string }> {
+  await ensureTgCrosspostSchema();
+  const [row] = rowsOf(await db.execute(sql`SELECT fb_page_id, fb_video_id FROM tg_fb_uploads WHERE id = ${uploadId}`));
+  if (!row?.fb_video_id) return { ok: false, message: "لا فيديو فيسبوك لهذا المقطع" };
+  const config = getFacebookConfig();
+  const [page] = config ? rowsOf(await db.execute(sql`SELECT access_token_encrypted, status FROM facebook_pages WHERE fb_page_id = ${row.fb_page_id}`)) : [];
+  const token = config ? decryptToken(page?.access_token_encrypted, config.appSecret) : null;
+  if (!token) return { ok: false, message: "رمز صفحة فيسبوك غير متاح" };
+  const caption = text.trim();
+  const body = new URLSearchParams({ name: facebookTitleOf(caption) || caption.slice(0, 90), description: caption, access_token: token });
+  const res = await fetch(`https://graph.facebook.com/v25.0/${row.fb_video_id}`, { method: "POST", body });
+  const json: any = await res.json().catch(() => ({}));
+  if (!res.ok || json?.error) return { ok: false, message: `فيسبوك: ${json?.error?.message ?? res.status}` };
+  await db.execute(sql`UPDATE tg_fb_uploads SET title = ${caption} WHERE id = ${uploadId}`);
+  return { ok: true, fbVideoId: String(row.fb_video_id) };
+}
