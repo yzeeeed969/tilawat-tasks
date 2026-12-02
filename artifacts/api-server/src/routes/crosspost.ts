@@ -6,7 +6,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { requireAdmin } from "../middlewares/auth";
 import { ensureCrosspostSchema } from "../services/crosspost-schema";
-import { setPageOverride, recoveryChatId, createPairCode, handlePrivateMessage, retryFailed, pendingTgRetries, requestTgRetry, bridgeHeartbeat, reciterTelegramHandles, checkTgVideo, ensureTgCrosspostSchema, performTgUpload, registerChannel, setTgCrosspostEnabled, tgCrosspostOverview, editTgFacebookVideo } from "../services/tg-crosspost";
+import { setPageOverride, recoveryChatId, createPairCode, handlePrivateMessage, retryFailed, pendingTgRetries, requestTgRetry, bridgeHeartbeat, reciterTelegramHandles, checkTgVideo, ensureTgCrosspostSchema, performTgUpload, registerChannel, setTgCrosspostEnabled, tgCrosspostOverview, editTgFacebookVideo, handleTgCaptionEdit } from "../services/tg-crosspost";
 import { imamAppsCheck, imamAppsOverview, setImamAppsEnabled, runImamAppsPublish } from "../services/imam-apps-publish";
 import { fbPostsLog, pollFacebookPages } from "../services/fb-monitor";
 import { fbFeedTest, broadcastChatsList, ackOutbox, redoFirstDay, setTrackChats, outboxLog, broadcastsOverview, buildDailyReport, uploadVideoRef, pageToken, rawVideoMetrics, renameTrack, startTracking, takeOutbox, testBroadcastViews } from "../services/tg-views";
@@ -136,6 +136,18 @@ crosspostMachineRouter.post("/crosspost/tg/channel", requireBridgeKey, async (re
 });
 
 // فيديو جديد في قناة: هل يُرفع؟
+// عُدّل نص منشور فيديو في القناة ⇐ تعديل فيسبوك وتويتر (الإصدار 100).
+crosspostMachineRouter.post("/crosspost/tg/edited", requireBridgeKey, async (req, res) => {
+  const b = req.body ?? {};
+  const chatId = String(b.chatId ?? "").trim();
+  const messageId = Number(b.messageId);
+  if (!/^-?\d+$/.test(chatId) || !Number.isFinite(messageId)) { res.status(400).json({ lines: [] }); return; }
+  try {
+    res.json({ recoveryChatId: await recoveryChatId().catch(() => null), ...(await handleTgCaptionEdit({ chatId, messageId, caption: typeof b.caption === "string" ? b.caption : "" })) });
+  } catch (err) {
+    res.status(500).json({ lines: [], error: (err as Error).message });
+  }
+});
 crosspostMachineRouter.post("/crosspost/tg/check", requireBridgeKey, async (req, res) => {
   const b = req.body ?? {};
   const chatId = String(b.chatId ?? "").trim();

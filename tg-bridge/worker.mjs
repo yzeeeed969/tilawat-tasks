@@ -241,7 +241,7 @@ log("بدء الاستماع لقنوات المشايخ…");
 for (;;) {
   let updates = [];
   try {
-    updates = await bot("getUpdates", { offset, timeout: 50, allowed_updates: ["channel_post", "my_chat_member", "message", "callback_query"] });
+    updates = await bot("getUpdates", { offset, timeout: 50, allowed_updates: ["channel_post", "edited_channel_post", "my_chat_member", "message", "callback_query"] });
   } catch (e) {
     log("getUpdates:", e.message);
     await sleep(5000);
@@ -273,6 +273,14 @@ for (;;) {
         if (r?.reply) await bot("sendMessage", { chat_id: u.message.chat.id, text: r.reply }).catch(() => {});
       } else if (u.channel_post?.video) {
         await handleVideo(u.channel_post);
+      } else if (u.edited_channel_post?.video) {
+        // الإصدار 100: عُدّل نص منشور فيديو ⇐ الخادم يعدّل فيسبوك وتويتر (تويتر خلال 30 دقيقة).
+        const p = u.edited_channel_post;
+        const r = await site("/crosspost/tg/edited", { chatId: String(p.chat.id), messageId: p.message_id, caption: p.caption ?? "" }).catch((e) => { log("edited:", e.message); return null; });
+        if (r?.lines?.length) {
+          const firstLine = String(p.caption ?? "").split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, 90) || "";
+          await report(r.recoveryChatId ?? null, ["✏️ عُدّل نص منشور", `القناة: ${p.chat.title ?? ""}`, `المقطع: ${firstLine}`, ...r.lines, p.chat.username ? `https://t.me/${p.chat.username}/${p.message_id}` : ""]);
+        }
       }
     } catch (e) {
       log("خطأ في معالجة منشور:", e.message);

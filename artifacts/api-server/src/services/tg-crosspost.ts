@@ -9,7 +9,7 @@
 //  • لا تكرار: (القناة، رقم الرسالة) فريد، وكذلك نفس العنوان لنفس الصفحة خلال 3 أيام.
 
 import { sql } from "drizzle-orm";
-import { postXVideo, xAccountForChannel, xAccountForReciter, xEnabled, xTextOf } from "./x-client";
+import { editXPost, postXVideo, xAccountForChannel, xAccountForReciter, xEnabled, xTextOf } from "./x-client";
 import { db } from "@workspace/db";
 import { ensureInstagramSchema } from "./instagram-schema";
 import { getFacebookConfig } from "./facebook-client";
@@ -77,7 +77,7 @@ export function ensureTgCrosspostSchema() {
       // ربط يدوي: قارئ ← صفحة فيسبوك، لمن ليس له حساب إنستقرام مربوط (مثل السديس) — الإصدار 82.
       await db.execute(sql`CREATE TABLE IF NOT EXISTS tg_fb_page_overrides (reciter_id integer PRIMARY KEY, fb_page_id text NOT NULL, created_at timestamp NOT NULL DEFAULT now())`);
       // الإصدار 97: نفس المقطع إلى تويتر (أفقي وعمودي) — حالة مستقلة لكل منصة، فإعادة المحاولة لا تكرر الناجحة.
-      for (const col of ["x_page_id integer", "x_username text", "x_status text", "x_tweet_id text", "x_reason text", "fb_reason text"]) {
+      for (const col of ["x_page_id integer", "x_username text", "x_status text", "x_tweet_id text", "x_reason text", "fb_reason text", "x_posted_at timestamptz"]) {
         await db.execute(sql.raw(`ALTER TABLE tg_fb_uploads ADD COLUMN IF NOT EXISTS ${col}`));
       }
       await db.execute(sql`ALTER TABLE tg_fb_settings ADD COLUMN IF NOT EXISTS pair_code text`);
@@ -338,7 +338,7 @@ export async function performTgUpload(uploadId: number, filePath: string, fileSi
     try {
       const r = await postXVideo({ pageId: Number(row.x_page_id), filePath, fileSize, text: xTextOf(caption) });
       tweetUrl = `https://x.com/${r.username ?? row.x_username}/status/${r.tweetId}`;
-      await db.execute(sql`UPDATE tg_fb_uploads SET x_status = 'posted', x_tweet_id = ${r.tweetId}, x_reason = NULL WHERE id = ${uploadId}`);
+      await db.execute(sql`UPDATE tg_fb_uploads SET x_status = 'posted', x_tweet_id = ${r.tweetId}, x_reason = NULL, x_posted_at = now() WHERE id = ${uploadId}`);
     } catch (e) {
       const msg = (e as Error).message;
       errors.push(`تويتر: ${msg}`);
@@ -349,6 +349,12 @@ export async function performTgUpload(uploadId: number, filePath: string, fileSi
 
   if (errors.length) return fail(errors.join(" | "), summary);
   await db.execute(sql`UPDATE tg_fb_uploads SET status = 'uploaded', uploaded_at = now(), reason = NULL, file_size = ${fileSize} WHERE id = ${uploadId}`);
+  // عُدّل نص منشور تيليجرام أثناء الرفع ⇐ نطبّق النص الجديد الآن (الإصدار 100).
+  const [after] = rowsOf(await db.execute(sql`SELECT title FROM tg_fb_uploads WHERE id = ${uploadId}`));
+  if (String(after?.title ?? "").trim() !== caption) {
+    const lines = await editPlatformsForUpload(uploadId, String(after?.title ?? "").trim()).catch(() => [] as string[]);
+    summary.push(...lines.map((l) => `✏️ ${l}`));
+  }
   return { ok: true, fbVideoId, tweetUrl, summary };
 }
 
@@ -441,4 +447,42 @@ export async function editTgFacebookVideo(uploadId: number, text: string): Promi
   if (!res.ok || json?.error) return { ok: false, message: `فيسبوك: ${json?.error?.message ?? res.status}` };
   await db.execute(sql`UPDATE tg_fb_uploads SET title = ${caption} WHERE id = ${uploadId}`);
   return { ok: true, fbVideoId: String(row.fb_video_id) };
+}
+
+// ── تعديل النص آليًا (الإصدار 100، قرار المدير 2026-12-02) ─────────────────────────────────────
+// إذا عُدّل نص منشور تيليجرام (أو أُضيف) بعد النشر: فيسبوك يُعدَّل (بلا مهلة)، وتويتر خلال 30 دقيقة من التغريدة.
+const X_EDIT_WINDOW_MIN = 29;
+async function editPlatformsForUpload(uploadId: number, caption: string): Promise<string[]> {
+  const [row] = rowsOf(await db.execute(sql`SELECT * FROM tg_fb_uploads WHERE id = ${uploadId}`));
+  if (!row || !caption) return [];
+  const lines: string[] = [];
+  if (row.fb_video_id) {
+    const r = await editTgFacebookVideo(uploadId, caption).catch((e) => ({ ok: false, message: (e as Error).message }));
+    lines.push(r.ok ? `فيسبوك: عُدّل النص — https://www.facebook.com/${row.fb_video_id}` : `فيسبوك: تعذّر التعديل — ${r.message}`);
+  }
+  if (row.x_tweet_id && row.x_page_id) {
+    const postedAt = new Date(row.x_posted_at ?? row.uploaded_at ?? row.created_at).getTime();
+    if (Date.now() - postedAt > X_EDIT_WINDOW_MIN * 60_000) lines.push("تويتر: لم يُعدَّل — مضى أكثر من 30 دقيقة على التغريدة (حد تويتر)");
+    else {
+      try {
+        const r = await editXPost({ pageId: Number(row.x_page_id), tweetId: String(row.x_tweet_id), text: xTextOf(caption) });
+        await db.execute(sql`UPDATE tg_fb_uploads SET x_tweet_id = ${r.newId} WHERE id = ${uploadId}`);
+        lines.push(`تويتر: عُدّل النص — https://x.com/${row.x_username}/status/${r.newId}`);
+      } catch (e) {
+        lines.push(`تويتر: تعذّر التعديل — ${(e as Error).message}`);
+      }
+    }
+  }
+  return lines;
+}
+
+export async function handleTgCaptionEdit(input: { chatId: string; messageId: number; caption: string }): Promise<{ lines: string[]; reciter?: string | null }> {
+  await ensureTgCrosspostSchema();
+  const [row] = rowsOf(await db.execute(sql`SELECT id, title, status, reciter_name FROM tg_fb_uploads WHERE chat_id = ${input.chatId} AND message_id = ${input.messageId}`));
+  if (!row) return { lines: [] };
+  const caption = String(input.caption ?? "").trim();
+  if (!caption || caption === String(row.title ?? "").trim()) return { lines: [] };
+  await db.execute(sql`UPDATE tg_fb_uploads SET title = ${caption.slice(0, 2000)} WHERE id = ${Number(row.id)}`);
+  if (row.status !== "uploaded") return { lines: [] }; // يُطبَّق عند انتهاء الرفع، أو يُنشر بالنص الجديد في المحاولة التالية
+  return { lines: await editPlatformsForUpload(Number(row.id), caption), reciter: row.reciter_name ?? null };
 }
