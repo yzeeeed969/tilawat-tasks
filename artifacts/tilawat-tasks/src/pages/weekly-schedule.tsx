@@ -124,19 +124,33 @@ export default function WeeklySchedulePage() {
   );
   const body = () => JSON.stringify({ weekStart, assignments });
 
-  // ما أُنشئ سابقًا لهذا الأسبوع نفسه (لكل خانة: اسم الإمام).
-  const batches = setup?.recentBatches ?? [];
-  const sameWeek = batches.filter((b) => b.weekStart === weekStart);
+  // الأسابيع المُنشأة: دمج الدفعات المتعددة لنفس الأسبوع في سطر واحد (الأحدث يغلب لكل خانة).
+  const weeks = useMemo<Batch[]>(() => {
+    const byWeek = new Map<string, Batch>();
+    for (const b of setup?.recentBatches ?? []) {
+      const w = byWeek.get(b.weekStart);
+      if (!w) {
+        byWeek.set(b.weekStart, { ...b, assignments: [...(b.assignments ?? [])] });
+        continue;
+      }
+      w.createdTasks += b.createdTasks;
+      w.skippedDuplicates += b.skippedDuplicates;
+      for (const a of b.assignments ?? []) {
+        if (!w.assignments!.some((x) => x.mosque === a.mosque && x.prayer === a.prayer)) w.assignments!.push(a);
+      }
+    }
+    const order = (a: BatchAssignment) => MOSQUES.findIndex((m) => m.key === a.mosque) * 10 + PRAYERS.findIndex((p) => p.key === a.prayer);
+    for (const w of byWeek.values()) w.assignments!.sort((x, y) => order(x) - order(y));
+    return [...byWeek.values()];
+  }, [setup]);
+  const thisWeek = weeks.find((w) => w.weekStart === weekStart) ?? null;
   const createdHere = useMemo(() => {
     const map = new Map<string, string>();
-    for (const b of sameWeek) for (const a of b.assignments ?? []) {
-      const key = `${a.mosque}|${a.prayer}`;
-      if (!map.has(key)) map.set(key, a.reciterName ?? "");
-    }
+    for (const a of thisWeek?.assignments ?? []) map.set(`${a.mosque}|${a.prayer}`, a.reciterName ?? "");
     return map;
-  }, [sameWeek]);
-  // مصدر «نفس أئمة الأسبوع السابق»: دفعة الأسبوع الذي قبله، وإلا آخر دفعة.
-  const copySource = batches.find((b) => b.weekStart === addDays(weekStart, -7)) ?? batches.find((b) => b.weekStart !== weekStart) ?? null;
+  }, [thisWeek]);
+  // مصدر «نفس أئمة الأسبوع السابق»: الأسبوع الذي قبله، وإلا آخر أسبوع مُنشأ.
+  const copySource = weeks.find((w) => w.weekStart === addDays(weekStart, -7)) ?? weeks.find((w) => w.weekStart !== weekStart) ?? null;
 
   const previewMutation = useMutation({
     mutationFn: () => api<Preview>("/api/weekly-schedule/preview", { method: "POST", body: body() }),
@@ -240,10 +254,10 @@ export default function WeeklySchedulePage() {
                 </div>
               </div>
 
-              {sameWeek.length > 0 && (
+              {thisWeek && (
                 <div className="flex gap-2 rounded-md border border-sky-200 bg-sky-50 p-2.5 text-xs text-sky-900">
                   <History className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>سبق إنشاء هذا الأسبوع ({sameWeek.reduce((n, b) => n + b.createdTasks, 0)} مهمة). الصلوات المُنشأة لن تتكرر — المكتوب تحت كل خانة هو الإمام الذي أُنشئ سابقًا.</span>
+                  <span>سبق إنشاء هذا الأسبوع ({thisWeek.createdTasks} مهمة). الصلوات المُنشأة لن تتكرر — المكتوب تحت كل خانة هو الإمام الذي أُنشئ سابقًا.</span>
                 </div>
               )}
 
@@ -361,9 +375,9 @@ export default function WeeklySchedulePage() {
             <CardTitle className="flex items-center gap-2 text-base"><History className="h-4 w-4 text-sidebar-primary" />آخر الأسابيع المُنشأة</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
-            {batches.length === 0 && <p className="text-sm text-muted-foreground">لم يُنشأ أي أسبوع بعد.</p>}
-            {batches.map((batch) => (
-              <div key={batch.id} className={cn("rounded-md border p-2.5 text-sm", batch.weekStart === weekStart && "border-sky-300 bg-sky-50/60")}>
+            {weeks.length === 0 && <p className="text-sm text-muted-foreground">لم يُنشأ أي أسبوع بعد.</p>}
+            {weeks.map((batch) => (
+              <div key={batch.weekStart} className={cn("rounded-md border p-2.5 text-sm", batch.weekStart === weekStart && "border-sky-300 bg-sky-50/60")}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">{weekRangeText(batch.weekStart)}</span>
                   <Badge variant="secondary" className="shrink-0">{batch.createdTasks} مهمة</Badge>
