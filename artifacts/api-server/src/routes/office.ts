@@ -145,7 +145,78 @@ export async function officeData(period: string) {
     stars: [...out].filter((m) => m.doneCount > 0).sort((a, b) => b.doneCount - a.doneCount).slice(0, 3).map((m) => ({ id: m.id, name: m.name, count: m.doneCount })),
     compare: { current: Number(cur?.n ?? 0), previous: Number(prev?.n ?? 0), days: elapsed },
   } : null;
-  return { period: p, members: out, manager };
+  return { period: p, members: out, manager, today: await todayFeed(p.today, out.map((m) => ({ id: m.id, name: m.name }))) };
+}
+
+// ── «لوحة إنجازات اليوم» (الإصدار 104، قرار المدير 2026-12-02) ──
+// كل عمل أُنجز اليوم بتوقيت الرياض مرتبًا بوقته: مهام الأعضاء، والمهام الآلية، والنشر الآلي في فيسبوك وتويتر.
+// مهام الأعضاء المخفيين من المكتب لا تظهر؛ والأعمال الآلية تظهر باسم «النظام الآلي».
+type FeedItem = {
+  key: string; at: number; title: string; kind: "member" | "auto";
+  autoKind: string | null; platform: string | null; reciter: string | null;
+  memberIds: number[]; names: string[]; proof: string | null; extra: boolean;
+};
+
+const firstLine = (text: unknown, max = 90) => {
+  const line = String(text ?? "").split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim()).find(Boolean) ?? "";
+  return line.length > max ? line.slice(0, max - 1) + "…" : line;
+};
+
+async function todayFeed(today: string, visible: Array<{ id: number; name: string }>): Promise<FeedItem[]> {
+  const nameOf = new Map(visible.map((m) => [m.id, m.name]));
+  const items: FeedItem[] = [];
+  const tasks = rowsOf(await db.execute(sql`
+    SELECT t.id, t.title, t.source, t.automatic_kind,
+           (extract(epoch FROM (t.completed_at AT TIME ZONE 'UTC')) * 1000)::bigint AS ts,
+           pl.name AS platform, r.name AS reciter,
+           COALESCE((SELECT tp.url FROM task_proofs tp WHERE tp.task_id = t.id AND tp.deleted_at IS NULL ORDER BY tp.is_supplementary, tp.id LIMIT 1), t.submission_url) AS proof,
+           CASE WHEN t.credited_member_id IS NOT NULL THEN ARRAY[t.credited_member_id]
+                ELSE ARRAY(SELECT DISTINCT x FROM unnest(array_append(ARRAY(SELECT tm.member_id FROM task_members tm WHERE tm.task_id = t.id), t.member_id)) AS x WHERE x IS NOT NULL) END AS member_ids
+    FROM tasks t
+    LEFT JOIN platforms pl ON pl.id = t.platform_id
+    LEFT JOIN reciters r ON r.id = t.reciter_id
+    WHERE t.deleted_at IS NULL AND t.status = 'completed' AND t.completed_at IS NOT NULL
+      AND to_char((t.completed_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Riyadh', 'YYYY-MM-DD') = ${today}`));
+  for (const t of tasks) {
+    const auto = Boolean(t.automatic_kind);
+    const ids = ((t.member_ids as number[]) ?? []).map(Number).filter((id) => nameOf.has(id));
+    if (!auto && ids.length === 0) continue; // عضو مخفي من المكتب
+    items.push({
+      key: `t${t.id}`, at: Number(t.ts), title: String(t.title), kind: auto ? "auto" : "member",
+      autoKind: t.automatic_kind ?? null, platform: t.platform ?? null, reciter: t.reciter ?? null,
+      memberIds: auto ? [] : ids, names: auto ? [] : ids.map((id) => nameOf.get(id)!),
+      proof: t.proof ?? null, extra: t.source === "youtube_extra" || t.source === "design_extra",
+    });
+  }
+  // النشر الآلي من تيليجرام إلى فيسبوك وتويتر.
+  try {
+    const ups = rowsOf(await db.execute(sql`
+      SELECT id, reciter_name, fb_page_name, title, fb_video_id, x_username, x_tweet_id,
+             CASE WHEN fb_video_id IS NOT NULL AND uploaded_at IS NOT NULL
+                   AND to_char((uploaded_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Riyadh', 'YYYY-MM-DD') = ${today}
+                  THEN (extract(epoch FROM (uploaded_at AT TIME ZONE 'UTC')) * 1000)::bigint END AS fb_ts,
+             CASE WHEN x_status = 'posted' AND x_posted_at IS NOT NULL
+                   AND to_char(x_posted_at AT TIME ZONE 'Asia/Riyadh', 'YYYY-MM-DD') = ${today}
+                  THEN (extract(epoch FROM x_posted_at) * 1000)::bigint END AS x_ts
+      FROM tg_fb_uploads
+      WHERE created_at > now() - interval '2 days'`));
+    for (const u of ups) {
+      const what = firstLine(u.title) || `مقطع ${u.reciter_name ?? ""}`.trim();
+      if (u.fb_ts) items.push({
+        key: `fb${u.id}`, at: Number(u.fb_ts), title: what, kind: "auto", autoKind: "facebook",
+        platform: `فيسبوك${u.fb_page_name ? ` · ${u.fb_page_name}` : ""}`, reciter: u.reciter_name ?? null,
+        memberIds: [], names: [], proof: `https://www.facebook.com/${u.fb_video_id}`, extra: false,
+      });
+      if (u.x_ts) items.push({
+        key: `x${u.id}`, at: Number(u.x_ts), title: what, kind: "auto", autoKind: "x",
+        platform: `تويتر${u.x_username ? ` · @${u.x_username}` : ""}`, reciter: u.reciter_name ?? null,
+        memberIds: [], names: [], proof: u.x_username && u.x_tweet_id ? `https://x.com/${u.x_username}/status/${u.x_tweet_id}` : null, extra: false,
+      });
+    }
+  } catch {
+    // جدول النشر الآلي غير موجود بعد — نكمل بالمهام فقط.
+  }
+  return items.sort((a, b) => a.at - b.at);
 }
 
 export default router;
