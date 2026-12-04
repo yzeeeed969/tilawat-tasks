@@ -60,6 +60,12 @@ function ensureSchema() {
       // بعد حادثة 29-11 (إشعار بلا صلاة): كل ما أُدرج قبل الإصلاح لا يُنشر آليًا (عشاء المعيقلي نُشرت يدويًا، السجل 3231).
       await db.execute(sql`UPDATE imam_app_publish SET status = 'skipped', reason = 'أُوقف قبل إصلاح 29-11 — لا يُنشر آليًا', updated_at = now()
         WHERE status IN ('pending', 'failed', 'working') AND created_at < '2026-11-29 19:00:00'`);
+      // حادثة 04-12 (قرار المدير): فجر الجمعة في تطبيق بليلة رفضتها اللوحة (لم يُحفظ شيء ولا إشعار) بسبب الفاصل —
+      // تُعاد مرة واحدة بعد إصلاح splitTitle. لا تطابق إلا هذا السجل وهو في حالة «review».
+      await db.execute(sql`UPDATE imam_app_publish SET status = 'pending', posted_at = NULL, attempts = 0,
+          reason = 'أُعيدت بعد إصلاح الفاصل «|» (04-12)', updated_at = now()
+        WHERE kind = 'prayer' AND source_id = 37342 AND app = 'balilah' AND status = 'review'
+          AND reason LIKE 'رفضت اللوحة الحفظ%'`);
     })().catch((e) => { ready = null; throw e; });
   }
   return ready;
@@ -186,11 +192,15 @@ function selectOptions(form: string, name: string) {
 const hasField = (form: string, name: string) => new RegExp(`name="${name.replace(/[[\]]/g, "\\$&")}"`).test(form);
 
 // العنوان: العربي قبل آخر « | »، والإنجليزي بعده (إن كان لاتينيًا).
-export function splitTitle(title: string): { ar: string; en: string | null } {
-  const i = title.lastIndexOf(" | ");
+// الفاصل «|» يُقبل بمسافة أو بدونها (حادثة 04-12: «والإنسان |Fajr prayer» بلا مسافة بعده — بقيت خانة الإنجليزي
+// فارغة فرفضت لوحة بليلة الحفظ).
+export function splitTitle(raw: string): { ar: string; en: string | null } {
+  const title = raw.replace(/[\s|]+$/, ""); // «... 30-11-2026 |» — فاصل زائد في آخر العنوان
+  const i = title.lastIndexOf("|");
   if (i > 0) {
-    const tail = title.slice(i + 3).trim();
-    if (/^[A-Za-z]/.test(tail)) return { ar: title.slice(0, i).trim(), en: tail };
+    const head = title.slice(0, i).trim();
+    const tail = title.slice(i + 1).trim();
+    if (head && /^[A-Za-z]/.test(tail)) return { ar: head, en: tail };
   }
   return { ar: title.trim(), en: null };
 }
